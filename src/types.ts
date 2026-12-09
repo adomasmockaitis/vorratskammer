@@ -225,6 +225,7 @@ export interface Interaction {
   type: InteractionType
   at: Timestamp
   guest?: boolean
+  rescued?: number // Anzahl Zutaten, die kurz vor Ablauf verbraucht wurden
 }
 
 export interface EmbeddingRow {
@@ -241,6 +242,7 @@ export interface EmbeddingJob {
   refType: EmbeddingRow['refType']
   refId: number
   text: string
+  photoId?: number // optional Teller-Foto (multimodales Embedding)
   attempts: number
   createdAt: Timestamp
 }

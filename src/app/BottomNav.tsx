@@ -12,7 +12,7 @@ const TABS = [
 
 export function BottomNav() {
   const { pathname } = useLocation()
-  if (pathname.startsWith('/kochen/modus')) return null
+  if (pathname.startsWith('/kochen/modus') || pathname.startsWith('/swipe')) return null
   return (
     <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-bg/85 backdrop-blur-xl pb-safe">
       <div className="mx-auto flex max-w-xl">

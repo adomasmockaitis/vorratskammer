@@ -4,6 +4,9 @@ import { generateRecipes, type RecipeContext } from '../../ai/tasks'
 import { db } from '../../db/db'
 import { DAY_MS, daysUntil, todayISO } from '../../lib/dates'
 import { compressImage } from '../../lib/image'
+import { cachedWeather, weatherContext } from '../../lib/weather'
+import { enqueueRecipe } from '../../ml/embeddings'
+import { learnedPromptHints } from '../../ml/taste'
 import {
   addMacros,
   computePricePerPortion,
@@ -127,9 +130,12 @@ export async function buildContext(settings: CookSettings): Promise<RecipeContex
     ]),
   )
 
+  const learned = settings.guest ? { likes: [], dislikes: [] } : await learnedPromptHints()
   const likesList = !settings.guest
-    ? prefRows.filter((p) => p.kind === 'mag').map((p) => p.label)
+    ? [...prefRows.filter((p) => p.kind === 'mag').map((p) => p.label), ...learned.likes.map((t) => `Gerichte wie „${t}“`)]
     : []
+  for (const t of learned.dislikes) dislikes.push(`Gerichte wie „${t}“`)
+  const w = cachedWeather()
 
   let remainingMacros: RecipeContext['remainingMacros']
   if (profile.trackingEnabled && profile.macroGoals) {
@@ -160,7 +166,7 @@ export async function buildContext(settings: CookSettings): Promise<RecipeContex
     cravingChips: settings.cravingChips,
     portions: settings.portions,
     remainingMacros,
-    weather: settings.weather,
+    weather: settings.weather ?? (w ? weatherContext(w) : undefined),
     guest: settings.guest,
   }
 }
@@ -197,6 +203,8 @@ export async function generateAndStore(
       guest: ctx.guest || undefined,
     })
     ids.push(Number(id))
+    const stored = await db.recipes.get(Number(id))
+    if (stored) await enqueueRecipe(stored as Recipe & { id: number })
   }
 
   return { ids, model }
@@ -230,13 +238,20 @@ export async function markEaten(recipeId: number, opts: MarkEatenOptions): Promi
     guest: recipe.guest,
   })
 
+  // Gerettete Lebensmittel: Vorrats-Items, die in ≤ 2 Tagen ablaufen und jetzt verbraucht wurden
+  const touched = await db.pantry.bulkGet(opts.deductions.map((d) => d.id))
+  const rescued = touched.filter((p) => p?.expiresAt != null && daysUntil(p.expiresAt, now) <= 2).length
+
   await db.interactions.add({
     recipeId,
     recipeTitle: recipe.title,
     type: 'gekocht',
     at: now,
     guest: recipe.guest,
+    rescued: rescued || undefined,
   })
+  // Teller-Foto fließt (multimodal) ins Rezept-Embedding ein – nicht im Gäste-Modus
+  if (photoId && !recipe.guest) await enqueueRecipe(recipe as Recipe & { id: number }, photoId)
 
   await db.recipes.update(recipeId, { status: 'gekocht' })
 

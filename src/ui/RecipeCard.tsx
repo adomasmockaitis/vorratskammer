@@ -98,11 +98,12 @@ export function RecipeHero({ recipe, className, big }: { recipe: Pick<Recipe, 'c
 export interface RecipeCardProps {
   recipe: Recipe
   matchScore?: number // 0–100 (Phase 2 ML)
+  explore?: boolean // Bandit-Exploration: "Mal was Neues"
   onClick?: () => void
   index?: number
 }
 
-export function RecipeCard({ recipe, matchScore, onClick, index = 0 }: RecipeCardProps) {
+export function RecipeCard({ recipe, matchScore, explore, onClick, index = 0 }: RecipeCardProps) {
   const missing = recipe.ingredients.filter((i) => !i.inPantry && !i.isStaple).length
   const total = recipe.ingredients.filter((i) => !i.isStaple).length
   return (
@@ -113,6 +114,11 @@ export function RecipeCard({ recipe, matchScore, onClick, index = 0 }: RecipeCar
     >
       <div className="relative">
         <RecipeHero recipe={recipe} />
+        {explore && (
+          <div className="absolute bottom-3 left-3 rounded-full bg-white/80 px-2.5 py-1 text-[11px] font-bold text-ink backdrop-blur">
+            Mal was Neues
+          </div>
+        )}
         {matchScore != null && (
           <div className="absolute top-3 right-3 flex items-center gap-1 rounded-full bg-ink/85 px-2.5 py-1 text-[12px] font-bold text-white backdrop-blur">
             <Sparkles className="size-3.5" />

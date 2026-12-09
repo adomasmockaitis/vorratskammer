@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ChevronRight, Flame, Monitor, Moon, RotateCcw, Salad, Sun, Utensils } from 'lucide-react'
-import { APPLIANCES, MEASURING_TOOLS } from '../../app/constants'
+import { MEASURING_TOOLS, applianceLabel } from '../../app/constants'
 import { updateProfile, useProfile } from '../../app/useProfile'
 import { computeMacroGoals } from '../../lib/macros'
 import type { BodyData, Macros, UserProfile } from '../../types'
@@ -118,7 +118,7 @@ export default function ProfilePage() {
     }
   }
 
-  const applianceLabels = APPLIANCES.filter((a) => profile.appliances.includes(a.id)).map((a) => a.label)
+  const applianceLabels = profile.appliances.map(applianceLabel)
   const toolLabels = MEASURING_TOOLS.filter((t) => profile.measuringTools.includes(t.id)).map((t) => t.label)
   const macroSummary = profile.macroGoals
 

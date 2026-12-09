@@ -109,6 +109,7 @@ export async function generateRecipes(ctx: RecipeContext, signal?: AbortSignal) 
 
   const system = `${TONE}
 Erzeuge 4 unterschiedliche Rezepte (verschiedene Kategorien/Küchen).
+Wenn Vorlieben (MAG) angegeben sind: 3 Rezepte treffen klar diesen Geschmack, 1 Rezept ist bewusst etwas Neues zum Entdecken (Tag "entdecken").
 Regeln:
 - "grams" = exakte Grammzahl der Zutat für ALLE basePortions zusammen (Flüssigkeiten: ml ≈ g). Keine 0-Werte außer bei "nach Geschmack".
 - "display" = menschenlesbare Menge (z. B. "1 Dose (400 g)", "2 Zehen").

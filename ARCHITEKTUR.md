@@ -96,3 +96,19 @@ Onboarding wird angezeigt, solange `profile.onboardingDone` false ist oder kein 
 - Zahlen mit Klasse `num` (Plus Jakarta Sans, tabular-nums). Überschriften automatisch Plus Jakarta Sans.
 - Icons: `lucide-react`. Texte locker, kurz, Deutsch, kein Amtsdeutsch.
 - Mobile-first, max. Breite `max-w-xl`, Tap-Feedback mit Klasse `tap`, Sheets statt Modals.
+
+## Phase 2: ML-Gehirn (`src/ml/`)
+
+| Datei | Zweck |
+|---|---|
+| `embeddings.ts` | Async-Queue (`enqueueEmbedding`, `processQueue`, `backfillEmbeddings`), `vectorsByRef`, `activeEmbeddingModel` (Vektoren verschiedener Modelle werden nie gemischt) |
+| `taste.ts` | Geschmacksvektor mit Gewichten je Interaktion + Time Decay (Halbwertszeit 45 T), `matchScores` (Perzentil 35–99 %), `banditOrder` (ε = 0.2), `isBlocked` (gesperrte Bubbles), `learnedPromptHints` |
+| `radar.ts` | Geschmacks-Radar aus transparenten Merkmalen (`recipeAxes`, `computeRadar`) |
+| `pca.ts` | `pca2()` – lokale PCA per Power-Iteration für die 2D-Galaxie |
+| `swipeDeck.ts` | 15 Cold-Start-Gerichte + `RADAR_AXES` |
+| `actions.ts` | UI-Einstieg: `recordSwipe`, `recordInteraction`, `upsertBubble`, `deleteBubble`, `rankRecipes` |
+| `vec.ts` | Vektor-Mathe (cosine, normalize, mean …) |
+| `../lib/weather.ts` | Open-Meteo, Standort nur nach Klick, 1 h Cache, `weatherContext()` |
+
+Gäste-Modus: Interaktionen mit `guest: true` zählen nie fürs Profil. Embeddings laufen beim App-Start
+und 1,5 s nach jedem neuen Job; bei Ausfall bleiben Jobs in der Queue (max. 8 Versuche).

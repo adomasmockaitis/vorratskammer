@@ -16,7 +16,7 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react'
-import { APPLIANCES, DIETS, MEASURING_TOOLS, SHELF_DEFAULTS, SHELF_GROUP_LABELS } from '../../app/constants'
+import { APPLIANCES, DIETS, MEASURING_TOOLS, SHELF_DEFAULTS, SHELF_GROUP_LABELS, isCustomAppliance } from '../../app/constants'
 import { ACTIVITY_LABELS, computeMacroGoals } from '../../lib/macros'
 import type { ActivityLevel, BodyData, Goal, Macros, Sex, ShelfItem } from '../../types'
 import { Button, Card, Chip, Field, Segmented, cx, inputClass } from '../../ui/kit'
@@ -83,9 +83,37 @@ function toggleList(list: string[], id: string): string[] {
 }
 
 export function ApplianceSelector({ value, onChange }: { value: string[]; onChange: (next: string[]) => void }) {
+  const [customName, setCustomName] = useState('')
+  // eigene Geräte = alles in value, das keine bekannte ID ist (wird als Name gespeichert)
+  const customs = value.filter(isCustomAppliance)
+  const items = [...APPLIANCES.map((a) => ({ id: a.id as string, label: a.label as string })), ...customs.map((c) => ({ id: c, label: c }))]
+
+  const addCustom = (e: FormEvent) => {
+    e.preventDefault()
+    const clean = customName.trim()
+    if (!clean) return
+    const known = APPLIANCES.find((a) => a.label.toLowerCase() === clean.toLowerCase() || a.id === clean.toLowerCase())
+    const id = known ? known.id : clean
+    if (!value.some((v) => v.toLowerCase() === id.toLowerCase())) onChange([...value, id])
+    setCustomName('')
+  }
+
   return (
+    <div className="space-y-3">
+      <form onSubmit={addCustom} className="flex gap-2">
+        <input
+          type="text"
+          value={customName}
+          onChange={(e) => setCustomName(e.target.value)}
+          placeholder="Eigenes Gerät, z. B. Sous-Vide-Stick …"
+          className={cx(inputClass, 'h-11 flex-1')}
+        />
+        <Button type="submit" variant="primary" size="sm" className="h-11 rounded-2xl px-4" icon={<Plus className="size-4" />}>
+          Dazu
+        </Button>
+      </form>
     <div className="grid grid-cols-2 gap-2.5">
-      {APPLIANCES.map((item) => {
+      {items.map((item) => {
         const active = value.includes(item.id)
         const Icon = APPLIANCE_ICONS[item.id] ?? Utensils
         return (
@@ -113,6 +141,7 @@ export function ApplianceSelector({ value, onChange }: { value: string[]; onChan
           </button>
         )
       })}
+    </div>
     </div>
   )
 }

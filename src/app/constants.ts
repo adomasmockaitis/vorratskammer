@@ -73,3 +73,12 @@ export const PANTRY_CATEGORY_LABELS = {
 } as const
 
 export const LEVEL_LABELS = { viel: 'Viel', wenig: 'Wenig', fast_leer: 'Fast leer' } as const
+
+const APPLIANCE_LABEL_BY_ID: Record<string, string> = Object.fromEntries(APPLIANCES.map((a) => [a.id, a.label]))
+
+/** Bekannte Geräte-ID → Label; eigene Geräte werden direkt als Name gespeichert. */
+export function applianceLabel(idOrName: string): string {
+  return APPLIANCE_LABEL_BY_ID[idOrName] ?? idOrName
+}
+
+export const isCustomAppliance = (idOrName: string) => !(idOrName in APPLIANCE_LABEL_BY_ID)

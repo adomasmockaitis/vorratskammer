@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import { testApiKey } from '../../ai/aiRouter'
 import { getApiKey, setApiKey } from '../../ai/apiKey'
-import { APPLIANCES, MEASURING_TOOLS } from '../../app/constants'
+import { MEASURING_TOOLS, applianceLabel } from '../../app/constants'
 import { updateProfile, useProfile } from '../../app/useProfile'
 import { db } from '../../db/db'
 import { computeMacroGoals } from '../../lib/macros'
@@ -185,7 +185,7 @@ export default function Onboarding() {
   const current = STEPS[step]
   const canProceed = step !== 1 || keyVerified
 
-  const applianceLabels = APPLIANCES.filter((a) => appliances.includes(a.id)).map((a) => a.label)
+  const applianceLabels = appliances.map(applianceLabel)
   const toolLabels = MEASURING_TOOLS.filter((t) => measuringTools.includes(t.id)).map((t) => t.label)
 
   return (
