@@ -1,0 +1,174 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ---------- Design-Tokens ("Warm Editorial Kitchen") ---------- */
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'Inter', ui-sans-serif, system-ui, sans-serif;
+
+  --color-bg: var(--vk-bg);
+  --color-card: var(--vk-card);
+  --color-card-2: var(--vk-card-2);
+  --color-line: var(--vk-line);
+  --color-ink: var(--vk-ink);
+  --color-ink-2: var(--vk-ink-2);
+  --color-ink-3: var(--vk-ink-3);
+  --color-terra: var(--vk-terra);
+  --color-terra-soft: var(--vk-terra-soft);
+  --color-sage: var(--vk-sage);
+  --color-sage-soft: var(--vk-sage-soft);
+  --color-amber: var(--vk-amber);
+  --color-amber-soft: var(--vk-amber-soft);
+  --color-berry: var(--vk-berry);
+
+  --radius-card: 1.375rem;
+  --shadow-card: 0 1px 2px rgb(28 25 23 / 0.04), 0 4px 16px -8px rgb(28 25 23 / 0.08);
+  --shadow-float: 0 8px 30px -10px rgb(28 25 23 / 0.25);
+  --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+:root {
+  --vk-bg: #faf8f5;
+  --vk-card: #ffffff;
+  --vk-card-2: #f4f0ea;
+  --vk-line: #eae5dd;
+  --vk-ink: #1c1917;
+  --vk-ink-2: #57534e;
+  --vk-ink-3: #a29a90;
+  --vk-terra: #d95d39;
+  --vk-terra-soft: #fbe9e2;
+  --vk-sage: #3d7a5a;
+  --vk-sage-soft: #e3efe7;
+  --vk-amber: #c98a1b;
+  --vk-amber-soft: #fbf0d9;
+  --vk-berry: #b8436b;
+  color-scheme: light;
+}
+
+.dark {
+  --vk-bg: #141210;
+  --vk-card: #1e1b18;
+  --vk-card-2: #272320;
+  --vk-line: #2f2a25;
+  --vk-ink: #f3eee8;
+  --vk-ink-2: #c2b9ae;
+  --vk-ink-3: #7d746a;
+  --vk-terra: #e07352;
+  --vk-terra-soft: #3a2219;
+  --vk-sage: #5e9b78;
+  --vk-sage-soft: #1d2b23;
+  --vk-amber: #d9a043;
+  --vk-amber-soft: #33281a;
+  --vk-berry: #d26a8e;
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  background: var(--vk-bg);
+  color: var(--vk-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+}
+
+.num {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+/* taktiles Feedback */
+.tap {
+  transition: transform 160ms var(--ease-spring), opacity 160ms;
+}
+.tap:active {
+  transform: scale(0.97);
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-sheet {
+  animation: sheet-in 320ms var(--ease-spring);
+}
+.animate-fade {
+  animation: fade-in 200ms ease-out;
+}
+.animate-rise {
+  animation: rise 360ms var(--ease-spring) both;
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+.skeleton {
+  background: linear-gradient(90deg, var(--vk-card-2) 25%, var(--vk-line) 50%, var(--vk-card-2) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
+}
