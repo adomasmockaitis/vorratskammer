@@ -4,7 +4,7 @@
  */
 import type { Macros, PantryCategory, Recipe, RecipeCategory, ReceiptItem, RecipeIngredient } from '../types'
 import { generate, type Part } from './aiRouter'
-import { toInlinePart } from '../lib/image'
+import { blobToBase64, toInlinePart } from '../lib/image'
 
 // ---------- Schema-Bausteine (OpenAPI-Subset für responseSchema) ----------
 
@@ -314,9 +314,11 @@ export interface RawDeal {
 }
 
 /** Liest Angebote aus Prospekt-Seiten (Bilder) oder Prospekt-Text. */
-export async function extractDeals(input: { images?: Blob[]; text?: string }) {
-  const parts: Part[] = [{ text: 'Das ist ein Supermarkt-Prospekt. Lies alle Lebensmittel-Angebote aus.' }]
-  if (input.text) parts.push({ text: input.text.slice(0, 15000) })
+export async function extractDeals(input: { images?: Blob[]; text?: string; pdf?: Blob }) {
+  const today = new Date().toISOString().slice(0, 10)
+  const parts: Part[] = [{ text: `Das ist ein Supermarkt-Prospekt. Heute ist ${today}. Lies ALLE Lebensmittel-Angebote aus, von allen Seiten.` }]
+  if (input.pdf) parts.push({ inlineData: { mimeType: 'application/pdf', data: await blobToBase64(input.pdf) } })
+  if (input.text) parts.push({ text: input.text.slice(0, 100000) })
   for (const img of input.images ?? []) parts.push(await toInlinePart(img))
   const res = await generate<{ store?: string; validUntil?: string; deals: RawDeal[] }>({
     task: 'schnell',
@@ -326,7 +328,7 @@ Regeln:
 - "name" = normaler deutscher Zutatenname ohne Marke ("Hähnchenbrustfilet"), Marke in "brand".
 - "price" = Angebotspreis in € für die angegebene Packung. "amount"+"unit" = Packungsgröße (z. B. 500 g, 1 l, 10 stk). Bei "je kg" → amount 1, unit kg.
 - Mehrfachpreise ("2 für 3 €") auf eine Packung umrechnen.
-- "validUntil" = Enddatum der Angebote als YYYY-MM-DD, falls erkennbar. "store" = Markt (Rewe, Lidl, …).`,
+- "validUntil" = Enddatum der Angebote als YYYY-MM-DD, falls erkennbar. Steht kein Jahr dabei, nimm das Jahr, das zum heutigen Datum passt (nächstes Vorkommen dieses Datums ab heute). Nicht erkennbar → leerer String. "store" = Markt (Rewe, Lidl, …).`,
     parts,
     schema: DEAL_SCHEMA,
   })

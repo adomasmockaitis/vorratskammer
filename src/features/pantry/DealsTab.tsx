@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { Info, Plus, Sparkles, Tag, Trash2, Upload } from 'lucide-react'
 import { db } from '../../db/db'
@@ -20,6 +20,7 @@ import { SpontanCheckCard } from './SpontanCheckCard'
 import {
   buildDealShoppingAmount,
   deleteExpiredDeals,
+  repairFreshExpiredDeals,
   formatEuro,
   formatScore,
   formatValidDate,
@@ -52,6 +53,11 @@ export function DealsTab() {
       .sort((a, b) => (b.dealScore ?? 0) - (a.dealScore ?? 0) || b.addedAt - a.addedAt)
     const expiredCount = all.filter((d) => d.validUntil != null && d.validUntil < now).length
     return { active, expiredCount }
+  }, [])
+
+  // Einmalig: Angebote reparieren, die wegen falsch geratenem Jahr sofort abgelaufen waren
+  useEffect(() => {
+    void repairFreshExpiredDeals().catch(() => {})
   }, [])
 
   const active = dealData?.active ?? []
@@ -177,8 +183,12 @@ export function DealsTab() {
           {active.length === 0 ? (
             <EmptyState
               icon={<Tag className="size-7" />}
-              title="Noch keine Angebote"
-              text="Lad einen Prospekt hoch (PDF oder Screenshots) – ich such dir die echten Deals raus."
+              title={expiredCount > 0 ? 'Keine aktuellen Angebote' : 'Noch keine Angebote'}
+              text={
+                expiredCount > 0
+                  ? `${expiredCount} ${expiredCount === 1 ? 'Angebot ist' : 'Angebote sind'} schon abgelaufen. Lad den neuen Prospekt hoch.`
+                  : 'Lad einen Prospekt hoch (PDF oder Screenshots) – ich such dir die echten Deals raus.'
+              }
               action={
                 <Button type="button" variant="sage" icon={<Upload className="size-4" />} onClick={() => setImportOpen(true)}>
                   Prospekt hinzufügen

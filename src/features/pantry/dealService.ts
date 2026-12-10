@@ -1,4 +1,5 @@
 import { extractDeals, rateDealUnlocks, type RawDeal } from '../../ai/tasks'
+import { AiExhaustedError, AiKeyError } from '../../ai/aiRouter'
 import { applianceLabel } from '../../app/constants'
 import { db } from '../../db/db'
 import { DAY_MS } from '../../lib/dates'
@@ -68,20 +69,39 @@ export function saveRecentSpontan(products: string[]): string[] {
   return merged
 }
 
+/**
+ * Gültig-bis aus der KI-Antwort. Liegt das Datum in der Vergangenheit (typisch: falsches Jahr geraten,
+ * weil auf Prospekten meist nur "bis 14.12." steht), wird das nächste passende Datum ab heute genommen;
+ * sonst 7 Tage ab jetzt. Frisch importierte Angebote verschwinden so nie sofort.
+ */
 export function parseValidUntil(raw?: string, now = Date.now()): Timestamp {
-  if (raw) {
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim())
-    if (match) {
-      const y = Number(match[1])
-      const m = Number(match[2])
-      const day = Number(match[3])
-      const d = new Date(y, m - 1, day, 23, 59, 59, 999)
-      if (d.getFullYear() === y && d.getMonth() === m - 1 && d.getDate() === day) {
-        return d.getTime()
-      }
-    }
+  const s = raw?.trim() ?? ''
+  let y: number | undefined, m: number | undefined, day: number | undefined
+  let match = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s)
+  if (match) [y, m, day] = [Number(match[1]), Number(match[2]), Number(match[3])]
+  else if ((match = /^(\d{1,2})\.(\d{1,2})\.(\d{2,4})?/.exec(s))) {
+    day = Number(match[1])
+    m = Number(match[2])
+    y = match[3] ? Number(match[3].length === 2 ? `20${match[3]}` : match[3]) : undefined
+  }
+  if (m && day && m >= 1 && m <= 12 && day >= 1 && day <= 31) {
+    const startToday = new Date(now)
+    startToday.setHours(0, 0, 0, 0)
+    const build = (year: number) => new Date(year, m! - 1, day!, 23, 59, 59, 999).getTime()
+    let ts = build(y ?? startToday.getFullYear())
+    if (ts < startToday.getTime()) ts = build(startToday.getFullYear())
+    if (ts < startToday.getTime()) ts = build(startToday.getFullYear() + 1)
+    // Mehr als 6 Wochen in der Zukunft ist für einen Prospekt unplausibel
+    if (ts - now <= 42 * DAY_MS) return ts
   }
   return now + 7 * DAY_MS
+}
+
+/** Repariert Angebote, die durch ein falsch geratenes Jahr sofort abgelaufen waren. */
+export async function repairFreshExpiredDeals(now = Date.now()): Promise<number> {
+  const broken = await db.deals.filter((d) => d.validUntil != null && d.validUntil < d.addedAt).toArray()
+  for (const d of broken) await db.deals.update(d.id!, { validUntil: Math.max(d.addedAt + 7 * DAY_MS, now + DAY_MS) })
+  return broken.length
 }
 
 export function formatEuro(v: number): string {
@@ -194,6 +214,28 @@ export interface DealImportResult {
   dishesByDealId: Record<number, string[]>
 }
 
+/**
+ * PDF-Prospekt auslesen: bevorzugt direkt als PDF an Gemini (erkennt Layout, Preise und Produkte
+ * zusammen). Zu groß oder abgelehnt → eingebetteter Text, sonst gerenderte Seiten.
+ */
+async function extractDealsFromPdf(pdf: File) {
+  if (pdf.size <= 14 * 1024 * 1024) {
+    try {
+      const res = await extractDeals({ pdf })
+      if (res.deals.length > 0) return res
+    } catch (e) {
+      if (e instanceof AiKeyError || e instanceof AiExhaustedError) throw e
+    }
+  }
+  const { extractPdfText, renderPdfPages } = await import('../../lib/pdf')
+  const text = await extractPdfText(pdf)
+  if (text.trim().length > 200) {
+    const res = await extractDeals({ text })
+    if (res.deals.length > 0) return res
+  }
+  return extractDeals({ images: await renderPdfPages(pdf, 12) })
+}
+
 export async function importDealsFromFiles(
   files: File[],
   onProgress?: (status: string) => void,
@@ -205,15 +247,7 @@ export async function importDealsFromFiles(
 
   for (const pdf of pdfs) {
     onProgress?.('Schnüffle durch den Prospekt …')
-    const { extractPdfText, renderPdfPages } = await import('../../lib/pdf')
-    const text = await extractPdfText(pdf)
-    const res =
-      text.trim().length > 200
-        ? await extractDeals({ text })
-        : await (async () => {
-            const pages = await renderPdfPages(pdf, 6)
-            return extractDeals({ images: pages })
-          })()
+    const res = await extractDealsFromPdf(pdf)
     for (const raw of res.deals) {
       extracted.push({ raw, store: res.store, validUntil: res.validUntil })
     }
