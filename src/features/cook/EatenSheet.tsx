@@ -4,7 +4,7 @@ import { Camera, Check, Minus, Plus, Trash2 } from 'lucide-react'
 import { db } from '../../db/db'
 import { SLOT_LABELS, SLOT_ORDER, slotForTime } from '../../lib/dates'
 import type { MealSlot, Recipe } from '../../types'
-import { Button, Chip, Sheet, Toggle, cx, toast } from '../../ui/kit'
+import { Button, Chip, Sheet, Toggle, aiErrorText, cx, toast } from '../../ui/kit'
 import {
   findMatchingPantryItems,
   markEaten,
@@ -91,13 +91,15 @@ export function EatenSheet({ open, onClose, recipe, initialPortions, onDone }: E
 
       if (saveRest) {
         await saveLeftover(recipe, leftoverPortions)
+        toast('Reste gespeichert – tauchen in Vorrat und Ketten auf')
+      } else {
+        toast('Guten Appetit – eingetragen')
       }
 
-      toast('Guten Appetit – eingetragen')
       onClose()
       onDone?.()
     } catch (e) {
-      toast((e as Error)?.message || 'Konnte nicht gespeichert werden.', 'error')
+      toast(aiErrorText(e), 'error')
     } finally {
       setSaving(false)
     }

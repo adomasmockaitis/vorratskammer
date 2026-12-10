@@ -1,17 +1,21 @@
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { ScanLine } from 'lucide-react'
 import { db } from '../../db/db'
 import { Page, PageHeader, Segmented } from '../../ui/kit'
+import { DealsTab } from './DealsTab'
 import { PantryTab } from './PantryTab'
 import { Scanner } from './Scanner'
 import { ShelfTab } from './ShelfTab'
 import { ShoppingTab } from './ShoppingTab'
 
-type Tab = 'vorrat' | 'regal' | 'einkauf'
+type Tab = 'vorrat' | 'regal' | 'einkauf' | 'angebote'
 
 export default function PantryPage() {
-  const [tab, setTab] = useState<Tab>('vorrat')
+  const [params] = useSearchParams()
+  const initialTab = params.get('tab') as Tab | null
+  const [tab, setTab] = useState<Tab>(initialTab && ['vorrat', 'regal', 'einkauf', 'angebote'].includes(initialTab) ? initialTab : 'vorrat')
   const [scannerOpen, setScannerOpen] = useState(false)
 
   const openShoppingCount = useLiveQuery(
@@ -40,9 +44,10 @@ export default function PantryPage() {
       <Segmented
         value={tab}
         onChange={setTab}
+        className="[&>button]:px-1 [&>button]:text-[13px]"
         options={[
           { value: 'vorrat', label: 'Vorrat' },
-          { value: 'regal', label: 'Gewürzregal' },
+          { value: 'regal', label: 'Regal' },
           {
             value: 'einkauf',
             label: (
@@ -56,12 +61,14 @@ export default function PantryPage() {
               </span>
             ),
           },
+          { value: 'angebote', label: 'Angebote' },
         ]}
       />
 
       {tab === 'vorrat' && <PantryTab onOpenScanner={() => setScannerOpen(true)} />}
       {tab === 'regal' && <ShelfTab />}
       {tab === 'einkauf' && <ShoppingTab />}
+      {tab === 'angebote' && <DealsTab />}
 
       <Scanner open={scannerOpen} onClose={() => setScannerOpen(false)} />
     </Page>

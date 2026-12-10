@@ -1,6 +1,6 @@
 import { APPLIANCES, MEASURING_TOOLS } from '../../app/constants'
 import { DEFAULT_PROFILE } from '../../app/useProfile'
-import { generateRecipes, type RecipeContext } from '../../ai/tasks'
+import { generateRecipes, type RawRecipe, type RecipeContext } from '../../ai/tasks'
 import { db } from '../../db/db'
 import { DAY_MS, daysUntil, todayISO } from '../../lib/dates'
 import { compressImage } from '../../lib/image'
@@ -177,12 +177,24 @@ export async function generateAndStore(
   signal?: AbortSignal,
 ): Promise<{ ids: number[]; model: string }> {
   const { recipes, model } = await generateRecipes(ctx, signal)
-  const pantryNames = ctx.pantry.map((p) => p.name)
-  const shelfNames = ctx.shelf
+  const ids = await storeRawRecipes(recipes, { mode: ctx.mode, model, guest: ctx.guest })
+  return { ids, model }
+}
+
+/**
+ * Speichert KI-Rezepte (Generator, Import, Zutaten-Kette): Vorrat lokal abgleichen,
+ * Makros + Preis/Portion deterministisch berechnen, Embedding einreihen.
+ */
+export async function storeRawRecipes(
+  recipes: RawRecipe[],
+  meta: { mode: Recipe['mode']; model?: string; guest?: boolean; status?: Recipe['status']; extra?: (r: RawRecipe, i: number) => Partial<Recipe> },
+): Promise<number[]> {
+  const [pantryRows, shelfRows] = await Promise.all([db.pantry.toArray(), db.shelf.toArray()])
+  const pantryNames = pantryRows.map((p) => p.name)
+  const shelfNames = shelfRows.filter((s) => s.status !== 'leer').map((s) => s.name)
   const now = Date.now()
   const ids: number[] = []
-
-  for (const r of recipes) {
+  for (const [i, r] of recipes.entries()) {
     const ingredients: RecipeIngredient[] = r.ingredients.map((ing) => ({
       ...ing,
       inPantry: isIngredientAvailable(ing, pantryNames, shelfNames),
@@ -191,23 +203,25 @@ export async function generateAndStore(
       computeRecipeMacros({ ingredients, basePortions: r.basePortions }),
       computePricePerPortion({ ingredients, basePortions: r.basePortions }),
     ])
-    const id = await db.recipes.add({
-      ...r,
-      ingredients,
-      macrosPerPortion,
-      pricePerPortion,
-      mode: ctx.mode,
-      status: 'vorschlag',
-      createdAt: now,
-      model,
-      guest: ctx.guest || undefined,
-    })
-    ids.push(Number(id))
-    const stored = await db.recipes.get(Number(id))
-    if (stored) await enqueueRecipe(stored as Recipe & { id: number })
+    const id = Number(
+      await db.recipes.add({
+        ...r,
+        ingredients,
+        macrosPerPortion,
+        pricePerPortion,
+        mode: meta.mode,
+        status: meta.status ?? 'vorschlag',
+        createdAt: now,
+        model: meta.model,
+        guest: meta.guest || undefined,
+        ...meta.extra?.(r, i),
+      }),
+    )
+    ids.push(id)
+    const stored = await db.recipes.get(id)
+    if (stored && !meta.guest) await enqueueRecipe(stored as Recipe & { id: number })
   }
-
-  return { ids, model }
+  return ids
 }
 
 /** Bucht eine gekochte Mahlzeit ein, speichert optionales Foto und aktualisiert verbrauchte Vorrats-Items. */

@@ -3,11 +3,14 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
   BookOpen,
+  ChevronRight,
   Clock,
   CloudSun,
+  Link as LinkIcon,
   Minus,
   Package,
   Plus,
+  Recycle,
   Sparkles,
   Users,
 } from 'lucide-react'
@@ -33,6 +36,9 @@ import {
   cx,
   toast,
 } from '../../ui/kit'
+import { ChainSheet } from './ChainSheet'
+import { ChainView, formatChainTitle } from './ChainView'
+import { ImportSheet } from './ImportSheet'
 import { buildContext, generateAndStore } from './recipeService'
 
 const CRAVING_PLACEHOLDERS = [
@@ -73,14 +79,17 @@ export default function CookPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
 
+  const modusParam = searchParams.get('modus')
+  const cravingParam = searchParams.get('craving')
+
   const initialMode: 'vorrat' | 'craving' = useMemo(() => {
-    const m = searchParams.get('modus')
-    if (m === 'craving' || m === 'lust') return 'craving'
+    if (cravingParam && cravingParam.trim()) return 'craving'
+    if (modusParam === 'craving' || modusParam === 'lust') return 'craving'
     return 'vorrat'
-  }, [searchParams])
+  }, [cravingParam, modusParam])
 
   const [mode, setMode] = useState<'vorrat' | 'craving'>(initialMode)
-  const [craving, setCraving] = useState('')
+  const [craving, setCraving] = useState(() => searchParams.get('craving') ?? '')
   const [energy, setEnergy] = useState<1 | 2 | 3>(2)
   const [maxMinutes, setMaxMinutes] = useState<number>(30)
   const [maxDishes, setMaxDishes] = useState<number>(2)
@@ -99,6 +108,10 @@ export default function CookPage() {
   })
   const [batchRanking, setBatchRanking] = useState<Ranking | null>(null)
   const [cookbookRanking, setCookbookRanking] = useState<Ranking | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
+  const [chainSheetOpen, setChainSheetOpen] = useState(false)
+  const [activeChainId, setActiveChainId] = useState<string | null>(null)
+  const [chainTitles, setChainTitles] = useState<Record<string, string>>({})
 
   useEffect(() => {
     if (!weatherEnabled() || weather) return
@@ -114,10 +127,16 @@ export default function CookPage() {
   }, [weather])
 
   useEffect(() => {
-    const m = searchParams.get('modus')
-    if (m === 'vorrat') setMode('vorrat')
-    else if (m === 'craving' || m === 'lust') setMode('craving')
-  }, [searchParams])
+    if (modusParam === 'vorrat') setMode('vorrat')
+    else if (modusParam === 'craving' || modusParam === 'lust') setMode('craving')
+  }, [modusParam])
+
+  useEffect(() => {
+    if (cravingParam != null && cravingParam.trim() !== '') {
+      setMode('craving')
+      setCraving(cravingParam)
+    }
+  }, [cravingParam])
 
   useEffect(() => {
     const t = setInterval(() => {
@@ -167,6 +186,28 @@ export default function CookPage() {
   const cookbook = useLiveQuery(async () => {
     const rows = await db.recipes.where('status').anyOf(['gespeichert', 'gekocht']).toArray()
     return rows.sort((a, b) => b.createdAt - a.createdAt)
+  }, [])
+
+  const recentChains = useLiveQuery(async () => {
+    const rows = await db.recipes
+      .where('mode')
+      .equals('kette')
+      .filter((r) => Boolean(r.chainId) && r.status !== 'verworfen')
+      .toArray()
+    const grouped = new Map<string, Recipe[]>()
+    for (const r of rows) {
+      if (!r.chainId) continue
+      const list = grouped.get(r.chainId) ?? []
+      list.push(r)
+      grouped.set(r.chainId, list)
+    }
+    const entries = Array.from(grouped.entries()).map(([chainId, items]) => {
+      const sorted = [...items].sort((a, b) => (a.chainDay ?? 0) - (b.chainDay ?? 0))
+      const createdAt = Math.max(...sorted.map((r) => r.createdAt))
+      return { chainId, items: sorted, createdAt }
+    })
+    entries.sort((a, b) => b.createdAt - a.createdAt)
+    return entries.slice(0, 3)
   }, [])
 
   useEffect(() => {
@@ -302,6 +343,7 @@ export default function CookPage() {
     setMode(next)
     const nextParams = new URLSearchParams(searchParams)
     nextParams.set('modus', next)
+    if (next === 'vorrat') nextParams.delete('craving')
     setSearchParams(nextParams, { replace: true })
   }
 
@@ -550,6 +592,35 @@ export default function CookPage() {
         >
           Rezepte generieren
         </Button>
+
+        {/* Bento-Zeile: Import & Zutaten-Kette */}
+        <div className="grid grid-cols-2 gap-3">
+          <Card
+            onClick={() => setImportOpen(true)}
+            className="flex items-center gap-3 p-3.5"
+          >
+            <div className="grid size-10 shrink-0 place-items-center rounded-2xl bg-terra-soft text-terra">
+              <LinkIcon className="size-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-[14px] font-bold text-ink">Rezept importieren</p>
+              <p className="truncate text-[12px] text-ink-3">Link, Video, Bild, Text</p>
+            </div>
+          </Card>
+
+          <Card
+            onClick={() => setChainSheetOpen(true)}
+            className="flex items-center gap-3 p-3.5"
+          >
+            <div className="grid size-10 shrink-0 place-items-center rounded-2xl bg-sage-soft text-sage">
+              <Recycle className="size-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-[14px] font-bold text-ink">Zutaten-Kette</p>
+              <p className="truncate text-[12px] text-ink-3">3-Tage-Plan</p>
+            </div>
+          </Card>
+        </div>
       </div>
 
       {/* Ladezustand */}
@@ -603,6 +674,45 @@ export default function CookPage() {
                 index={idx}
                 onClick={() => recipe.id != null && navigate(`/kochen/rezept/${recipe.id}`)}
               />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Deine Ketten */}
+      {recentChains && recentChains.length > 0 && (
+        <section>
+          <SectionTitle>Deine Ketten</SectionTitle>
+          <div className="space-y-3">
+            {recentChains.map((chain) => (
+              <Card
+                key={chain.chainId}
+                onClick={() => setActiveChainId(chain.chainId)}
+                className="p-4"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Recycle className="size-4 shrink-0 text-sage" />
+                    <h3 className="truncate text-[15px] font-bold text-ink">
+                      {formatChainTitle(chainTitles[chain.chainId] ?? chain.items[0]?.chainTitle, chain.createdAt)}
+                    </h3>
+                  </div>
+                  <ChevronRight className="size-4 shrink-0 text-ink-3" />
+                </div>
+                <ol className="mt-2.5 space-y-1.5">
+                  {chain.items.map((dish, idx) => (
+                    <li
+                      key={dish.id ?? `${chain.chainId}-${idx}`}
+                      className="flex items-center gap-2 text-[13px] text-ink-2"
+                    >
+                      <span className="num grid size-5 shrink-0 place-items-center rounded-full bg-sage-soft text-[11px] font-bold text-sage">
+                        {dish.chainDay ?? idx + 1}
+                      </span>
+                      <span className="truncate font-medium">{dish.title}</span>
+                    </li>
+                  ))}
+                </ol>
+              </Card>
             ))}
           </div>
         </section>
@@ -694,6 +804,26 @@ export default function CookPage() {
           </Card>
         )}
       </section>
+
+      <ImportSheet
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+      />
+
+      <ChainSheet
+        open={chainSheetOpen}
+        onClose={() => setChainSheetOpen(false)}
+        onCreated={(id, title) => {
+          setChainTitles((prev) => ({ ...prev, [id]: title }))
+          setActiveChainId(id)
+        }}
+      />
+
+      <ChainView
+        chainId={activeChainId}
+        title={activeChainId ? chainTitles[activeChainId] : undefined}
+        onClose={() => setActiveChainId(null)}
+      />
     </Page>
   )
 }

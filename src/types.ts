@@ -182,7 +182,11 @@ export interface Recipe {
   macrosPerPortion?: Macros // lokal berechnet
   pricePerPortion?: number
   why?: string // kurze Begründung der KI
-  mode: 'vorrat' | 'craving' | 'import'
+  mode: 'vorrat' | 'craving' | 'import' | 'kette' | 'spontan'
+  chainId?: string // Zutaten-Kette: gemeinsame ID der 3 Tage
+  chainDay?: number // 1–3
+  chainTitle?: string
+  sourceUrl?: string // Rezept-Import: Quelle
   status: 'vorschlag' | 'gespeichert' | 'gekocht' | 'verworfen'
   createdAt: Timestamp
   model?: string
@@ -273,4 +277,8 @@ export interface Deal {
   dealScore?: number
   validUntil?: Timestamp
   addedAt: Timestamp
+  brand?: string
+  category?: PantryCategory
+  refNormal?: number // Referenz-Normalpreis €/Basis
+  unlocks?: number // wie viele neue Gerichte das Angebot mit dem Vorrat ermöglicht (KI-Schätzung)
 }

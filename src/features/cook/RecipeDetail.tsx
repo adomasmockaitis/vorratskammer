@@ -9,11 +9,13 @@ import {
   Clock,
   CookingPot,
   Euro,
+  ExternalLink,
   Heart,
   Info,
   Minus,
   Play,
   Plus,
+  Recycle,
   ShoppingBasket,
   Sparkles,
   ThumbsDown,
@@ -52,6 +54,12 @@ const DIFFICULTY_LABELS: Record<1 | 2 | 3, string> = {
   3: 'Anspruchsvoll',
 }
 
+function safeExternalUrl(url: string): string {
+  const trimmed = url.trim()
+  if (!trimmed) return '#'
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+}
+
 export default function RecipeDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
@@ -81,6 +89,17 @@ export default function RecipeDetail() {
 
   const recipe = state?.recipe
   const liked = (likeRows?.length ?? 0) > 0
+
+  const chainRecipes = useLiveQuery(async () => {
+    const cid = recipe?.chainId
+    if (!cid) return []
+    const rows = await db.recipes
+      .where('mode')
+      .equals('kette')
+      .filter((r) => r.chainId === cid && r.status !== 'verworfen')
+      .toArray()
+    return rows.sort((a, b) => (a.chainDay ?? 0) - (b.chainDay ?? 0))
+  }, [recipe?.chainId])
 
   const [portions, setPortions] = useState(2)
   const [swapIndex, setSwapIndex] = useState<number | null>(null)
@@ -294,6 +313,33 @@ export default function RecipeDetail() {
       <Page className="pb-44">
         {/* Kopfbereich */}
         <header className="pt-4">
+          {(recipe.mode === 'import' || recipe.sourceUrl || recipe.chainId) && (
+            <div className="mb-2.5 flex flex-wrap items-center gap-2">
+              {recipe.mode === 'import' && (
+                <span className="inline-flex items-center rounded-full bg-terra-soft px-2.5 py-0.5 text-[11px] font-bold text-terra">
+                  Importiert
+                </span>
+              )}
+              {recipe.sourceUrl && (
+                <a
+                  href={safeExternalUrl(recipe.sourceUrl)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="tap inline-flex items-center gap-1 rounded-full border border-line bg-card px-2.5 py-0.5 text-[11px] font-semibold text-ink-2"
+                >
+                  <span>Quelle</span>
+                  <ExternalLink className="size-3" />
+                </a>
+              )}
+              {recipe.chainId && (
+                <span className="num inline-flex items-center gap-1 rounded-full bg-sage-soft px-2.5 py-0.5 text-[11px] font-bold text-sage">
+                  <Recycle className="size-3" />
+                  <span>Tag {recipe.chainDay ?? 1} von 3</span>
+                </span>
+              )}
+            </div>
+          )}
+
           <div className="flex items-start justify-between gap-3">
             <h1 className="text-[26px] leading-tight font-bold">{recipe.title}</h1>
             {matchScore != null && (
@@ -348,6 +394,40 @@ export default function RecipeDetail() {
               </span>
             )}
           </div>
+
+          {recipe.chainId && chainRecipes && chainRecipes.length > 1 && (
+            <div className="mt-4 grid grid-cols-3 gap-1.5 rounded-2xl border border-line bg-card p-1.5 shadow-card">
+              {chainRecipes.map((dayRecipe, idx) => {
+                const isCurrent = dayRecipe.id === recipe.id
+                const dayNum = dayRecipe.chainDay ?? idx + 1
+                return (
+                  <button
+                    key={dayRecipe.id ?? `day-${dayNum}-${idx}`}
+                    type="button"
+                    disabled={isCurrent || dayRecipe.id == null}
+                    onClick={() => {
+                      if (dayRecipe.id != null && !isCurrent) {
+                        navigate(`/kochen/rezept/${dayRecipe.id}`, { replace: true })
+                      }
+                    }}
+                    className={cx(
+                      'tap rounded-xl px-2 py-2 text-left transition-colors',
+                      isCurrent
+                        ? 'bg-sage text-white'
+                        : 'bg-card-2 text-ink-2',
+                    )}
+                  >
+                    <p className="num text-[11px] font-bold uppercase tracking-wide">
+                      Tag {dayNum}
+                    </p>
+                    <p className={cx('truncate text-[12px] font-semibold', isCurrent ? 'text-white' : 'text-ink')}>
+                      {dayRecipe.title}
+                    </p>
+                  </button>
+                )
+              })}
+            </div>
+          )}
         </header>
 
         {/* Makro-Bento für eine Portion */}
@@ -380,7 +460,7 @@ export default function RecipeDetail() {
                     style={{ background: m.color }}
                   />
                   <p className="num text-[15px] font-bold text-ink">
-                    {Math.round(m.val * 10) / 10} g
+                    {Math.round(m.val)} g
                   </p>
                   <p className="text-[11px] text-ink-3">{m.label}</p>
                 </div>

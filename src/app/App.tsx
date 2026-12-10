@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { Suspense, lazy, useEffect } from 'react'
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { useProfile } from './useProfile'
 import { useApplyTheme } from './theme'
@@ -7,15 +7,20 @@ import { ModelBadge } from './ModelBadge'
 import { ToastHost } from '../ui/kit'
 import { getApiKey } from '../ai/apiKey'
 import { backfillEmbeddings, processQueue } from '../ml/embeddings'
+import { InstallBanner } from './InstallBanner'
 import Onboarding from '../features/onboarding/Onboarding'
 import TodayPage from '../features/today/TodayPage'
-import CookPage from '../features/cook/CookPage'
-import RecipeDetail from '../features/cook/RecipeDetail'
-import CookMode from '../features/cook/CookMode'
-import PantryPage from '../features/pantry/PantryPage'
-import TastePage from '../features/taste/TastePage'
-import ProfilePage from '../features/profile/ProfilePage'
-import SwipePage from '../features/swipe/SwipePage'
+
+// Seltener genutzte Screens werden erst bei Bedarf geladen (kleineres Start-Bundle)
+const CookPage = lazy(() => import('../features/cook/CookPage'))
+const RecipeDetail = lazy(() => import('../features/cook/RecipeDetail'))
+const CookMode = lazy(() => import('../features/cook/CookMode'))
+const PantryPage = lazy(() => import('../features/pantry/PantryPage'))
+const TastePage = lazy(() => import('../features/taste/TastePage'))
+const ProfilePage = lazy(() => import('../features/profile/ProfilePage'))
+const SwipePage = lazy(() => import('../features/swipe/SwipePage'))
+
+const Loading = () => <div className="min-h-dvh bg-bg" />
 
 export default function App() {
   const profile = useProfile()
@@ -27,6 +32,8 @@ export default function App() {
     if (!ready) return
     const run = () => void backfillEmbeddings().then(() => processQueue())
     const t = setTimeout(run, 2500)
+    // Speicher dauerhaft anfragen, damit der Browser die Daten nicht bei Platzmangel löscht
+    void navigator.storage?.persist?.().catch(() => {})
     window.addEventListener('online', run)
     return () => {
       clearTimeout(t)
@@ -48,6 +55,7 @@ export default function App() {
   return (
     <HashRouter>
       <div className="min-h-dvh bg-bg">
+        <Suspense fallback={<Loading />}>
         <Routes>
           <Route path="/" element={<TodayPage />} />
           <Route path="/kochen" element={<CookPage />} />
@@ -59,7 +67,9 @@ export default function App() {
           <Route path="/swipe" element={<SwipePage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </Suspense>
         <BottomNav />
+        <InstallBanner />
         {profile.showModelBadge && <ModelBadge />}
         <ToastHost />
       </div>

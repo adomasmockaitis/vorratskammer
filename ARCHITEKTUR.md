@@ -112,3 +112,11 @@ Onboarding wird angezeigt, solange `profile.onboardingDone` false ist oder kein 
 
 Gäste-Modus: Interaktionen mit `guest: true` zählen nie fürs Profil. Embeddings laufen beim App-Start
 und 1,5 s nach jedem neuen Job; bei Ausfall bleiben Jobs in der Queue (max. 8 Versuche).
+
+## Phase 3: Angebote, Import, Ketten
+
+- **Deal-Score** (`src/lib/deals.ts`): Grundpreis normieren (€/kg, €/l, €/Stk) → Referenz = Median der eigenen Bon-Preise, sonst `referencePrices.ts` (deutsche Normal-/Discounterpreise). Rabatt × 20 (max. 8) + 1, wenn unter Discounter-Normalpreis, + bis 2 für „schaltet neue Gerichte frei“ (ein KI-Call für die Top 12). Nicht-Kochbares = 0.
+- **KI-Aufgaben** (`src/ai/tasks.ts` 5–8): `extractDeals` (Prospekt-Text oder Seitenbilder), `rateDealUnlocks`, `spontanCheck`, `importRecipe` (YouTube nativ per `fileData.fileUri`, Video ≤ 19 MB inline, Bilder, Text), `ingredientChain` (3 Tage).
+- **Speichern** aller KI-Rezepte über `storeRawRecipes` (`features/cook/recipeService.ts`): Vorratsabgleich, Makros, Preis, Embedding-Queue.
+- **Ketten**: Rezepte mit `mode: 'kette'`, gemeinsamer `chainId`, `chainDay` 1–3, `chainTitle`.
+- **PWA**: Screens per `React.lazy` nachgeladen, `navigator.storage.persist()`, Install-Banner (`app/InstallBanner.tsx`), Manifest-Shortcuts (Kochen, Vorrat, Angebote via `#/vorrat?tab=angebote`), Toast „Offline bereit“.

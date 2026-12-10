@@ -79,7 +79,8 @@ const RECIPE_SCHEMA = S.obj({
   ),
 })
 
-type RawRecipe = Omit<Recipe, 'id' | 'mode' | 'status' | 'createdAt'>
+export type RawRecipe = Omit<Recipe, 'id' | 'mode' | 'status' | 'createdAt'>
+const RECIPE_ITEM_SCHEMA = (RECIPE_SCHEMA as unknown as { properties: { recipes: { items: object } } }).properties.recipes.items
 
 export async function generateRecipes(ctx: RecipeContext, signal?: AbortSignal) {
   const lines: string[] = []
@@ -131,7 +132,7 @@ Regeln:
   return { recipes: recipes.map(sanitizeRecipe), model: res.model }
 }
 
-function sanitizeRecipe(r: RawRecipe): RawRecipe {
+export function sanitizeRecipe(r: RawRecipe): RawRecipe {
   return {
     ...r,
     category: RECIPE_CATEGORIES.includes(r.category) ? r.category : 'sonstiges',
@@ -279,4 +280,165 @@ export async function quickLog(input: { text?: string; image?: Blob; audio?: Blo
     schema: QUICKLOG_SCHEMA,
   })
   return { ...res.data, items: res.data.items ?? [], model: res.model }
+}
+
+// ---------- 5. Angebots-Trüffelschwein: Prospekt (PDF-Seiten/Screenshots) auslesen ----------
+
+const DEAL_SCHEMA = S.obj({
+  store: S.str,
+  validUntil: S.str,
+  deals: S.arr(
+    S.obj(
+      {
+        name: S.str,
+        brand: S.str,
+        price: S.num,
+        amount: S.num,
+        unit: S.enm(['g', 'kg', 'ml', 'l', 'stk']),
+        category: S.enm(PANTRY_CATEGORIES),
+        cookable: S.bool,
+      },
+      ['name', 'price', 'unit', 'cookable'],
+    ),
+  ),
+})
+
+export interface RawDeal {
+  name: string
+  brand?: string
+  price: number
+  amount?: number
+  unit: 'g' | 'kg' | 'ml' | 'l' | 'stk'
+  category?: PantryCategory
+  cookable: boolean
+}
+
+/** Liest Angebote aus Prospekt-Seiten (Bilder) oder Prospekt-Text. */
+export async function extractDeals(input: { images?: Blob[]; text?: string }) {
+  const parts: Part[] = [{ text: 'Das ist ein Supermarkt-Prospekt. Lies alle Lebensmittel-Angebote aus.' }]
+  if (input.text) parts.push({ text: input.text.slice(0, 15000) })
+  for (const img of input.images ?? []) parts.push(await toInlinePart(img))
+  const res = await generate<{ store?: string; validUntil?: string; deals: RawDeal[] }>({
+    task: 'schnell',
+    system: `${TONE}
+Regeln:
+- Nur Lebensmittel. "cookable" = true, wenn man damit kochen kann (keine Süßigkeiten, Softdrinks, Alkohol zum Trinken, Drogerie).
+- "name" = normaler deutscher Zutatenname ohne Marke ("Hähnchenbrustfilet"), Marke in "brand".
+- "price" = Angebotspreis in € für die angegebene Packung. "amount"+"unit" = Packungsgröße (z. B. 500 g, 1 l, 10 stk). Bei "je kg" → amount 1, unit kg.
+- Mehrfachpreise ("2 für 3 €") auf eine Packung umrechnen.
+- "validUntil" = Enddatum der Angebote als YYYY-MM-DD, falls erkennbar. "store" = Markt (Rewe, Lidl, …).`,
+    parts,
+    schema: DEAL_SCHEMA,
+  })
+  return { ...res.data, deals: (res.data.deals ?? []).filter((d) => d?.name && d.price > 0), model: res.model }
+}
+
+/** Wie viele neue Gerichte ein Angebot mit dem Vorrat ermöglicht (ein Request für alle Top-Deals). */
+export async function rateDealUnlocks(dealNames: string[], pantry: string[], shelf: string[]) {
+  const res = await generate<{ items: { name: string; unlocks: number; dishes: string[] }[] }>({
+    task: 'schnell',
+    system: `${TONE}\nBewerte für jedes Angebot, wie viele realistische Gerichte es ZUSAMMEN mit dem vorhandenen Vorrat und Gewürzregal ermöglicht, die vorher nicht gingen (0–6). Nenne bis zu 3 Beispielgerichte.`,
+    parts: [{ text: `Angebote: ${dealNames.join('; ')}\nVorrat: ${pantry.join(', ') || 'leer'}\nGewürzregal: ${shelf.join(', ')}` }],
+    schema: S.obj({ items: S.arr(S.obj({ name: S.str, unlocks: S.int, dishes: S.arr(S.str) })) }),
+  })
+  return { items: res.data.items ?? [], model: res.model }
+}
+
+// ---------- 6. Supermarkt-Spontan-Check ----------
+
+export interface SpontanDish {
+  title: string
+  category: RecipeCategory
+  timeMinutes: number
+  uses: string[] // genutzte Zutaten aus Vorrat + neue Produkte
+  missing: string[] // was zusätzlich fehlt (möglichst nichts)
+  why: string
+}
+
+export async function spontanCheck(products: string[], pantry: string[], shelf: string[], appliances: string[], dislikes: string[]) {
+  const res = await generate<{ dishes: SpontanDish[] }>({
+    task: 'schnell',
+    system: `${TONE}\nDer Nutzer steht im Supermarkt und überlegt, ob er diese Produkte kaufen soll. Nenne 3–5 konkrete Gerichte, die mit den neuen Produkten + Vorrat + Gewürzregal sofort gehen. Bevorzuge Gerichte ohne weitere fehlende Zutaten. Nur mit diesen Geräten: ${appliances.join(', ') || 'Herd'}.${dislikes.length ? ` Vermeide: ${dislikes.join(', ')}.` : ''}`,
+    parts: [{ text: `Neue Produkte: ${products.join(', ')}\nVorrat: ${pantry.join(', ') || 'leer'}\nGewürzregal: ${shelf.join(', ')}` }],
+    schema: S.obj({
+      dishes: S.arr(
+        S.obj({ title: S.str, category: S.enm(RECIPE_CATEGORIES), timeMinutes: S.int, uses: S.arr(S.str), missing: S.arr(S.str), why: S.str }),
+      ),
+    }),
+  })
+  return { dishes: res.data.dishes ?? [], model: res.model }
+}
+
+// ---------- 7. Rezept-Importer ----------
+
+export interface ImportInput {
+  youtubeUrl?: string
+  video?: Blob
+  images?: Blob[]
+  text?: string
+}
+
+const YT_RE = /^(https?:\/\/)?(www\.|m\.)?(youtube\.com\/(watch\?v=|shorts\/|live\/)|youtu\.be\/)[\w-]{6,}/i
+export const isYoutubeUrl = (u: string) => YT_RE.test(u.trim())
+
+/** Extrahiert genau ein Rezept aus YouTube-Link (nativ per file_uri), Video, Screenshots oder Text. */
+export async function importRecipe(input: ImportInput, pantry: string[], shelf: string[]) {
+  const parts: Part[] = []
+  if (input.youtubeUrl) parts.push({ fileData: { fileUri: input.youtubeUrl.trim() } })
+  if (input.video) {
+    if (input.video.size > 19 * 1024 * 1024) throw new Error('Das Video ist zu groß (max. ~19 MB). Kürz es oder nimm Screenshots.')
+    parts.push(await toInlinePart(input.video))
+  }
+  for (const img of input.images ?? []) parts.push(await toInlinePart(img))
+  if (input.text) parts.push({ text: `Rezepttext:\n${input.text.slice(0, 15000)}` })
+  parts.push({ text: `Vorrat: ${pantry.join(', ') || 'leer'}\nGewürzregal: ${shelf.join(', ')}` })
+  const res = await generate<RawRecipe>({
+    task: 'kreativ',
+    temperature: 0.2,
+    system: `${TONE}
+Extrahiere aus dem Material GENAU EIN Rezept auf Deutsch (übersetzen, falls nötig). Erfinde nichts dazu, schätze nur fehlende Mengen realistisch.
+- "grams" = exakte Grammzahl für alle basePortions (Flüssigkeiten ml ≈ g), "display" = Originalangabe.
+- "inPantry" = true, wenn im Vorrat oder Gewürzregal. "isStaple" für Gewürze/Öl/Salz/Saucen-Basics. "scaling" gedaempft für Salz/Gewürze/Öl.
+- "aiMacros" = Schätzung für genau diese Grammzahl. Schritte kurz, Zeitangaben ausschreiben.`,
+    parts,
+    schema: RECIPE_ITEM_SCHEMA,
+  })
+  if (!res.data?.title || !res.data.ingredients?.length) throw new Error('Darin wurde kein Rezept gefunden.')
+  return { recipe: sanitizeRecipe(res.data), model: res.model }
+}
+
+// ---------- 8. Zutaten-Kette (Zero-Waste, 3 Tage) ----------
+
+export interface ChainDayRaw {
+  day: number
+  note: string // was an diesem Tag aufgebraucht wird
+  recipe: RawRecipe
+}
+
+export async function ingredientChain(focus: string[], ctx: Pick<RecipeContext, 'pantry' | 'shelf' | 'appliances' | 'diet' | 'dislikes' | 'portions'>) {
+  const res = await generate<{ title: string; days: ChainDayRaw[] }>({
+    task: 'kreativ',
+    system: `${TONE}
+Plane eine 3-Tage-Zutaten-Kette: drei aufeinander aufbauende Gerichte (Tag 1–3), die die FOKUS-Zutaten komplett aufbrauchen (große/frische Packungen). Verteile die Mengen sinnvoll, plane Reste von Tag 1 als Zutat für Tag 2/3 ein, wo es passt. Abwechslungsreich (verschiedene Küchen).
+Rezept-Regeln wie immer: "grams" für alle basePortions, isStaple für Gewürzregal, scaling gedaempft für Gewürze/Öl, aiMacros schätzen. "note" = kurz, was an dem Tag verbraucht wird. "title" = Name der Kette.`,
+    parts: [
+      {
+        text: [
+          `FOKUS (aufbrauchen): ${focus.join(', ')}`,
+          `VORRAT: ${ctx.pantry.map((p) => p.name).join(', ') || 'leer'}`,
+          `GEWÜRZREGAL: ${ctx.shelf.join(', ')}`,
+          `GERÄTE: ${ctx.appliances.join(', ')}`,
+          `PORTIONEN je Tag: ${ctx.portions}`,
+          ctx.diet.length ? `ERNÄHRUNG: ${ctx.diet.join(', ')}` : '',
+          ctx.dislikes.length ? `MAG NICHT: ${ctx.dislikes.join(', ')}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      },
+    ],
+    schema: S.obj({ title: S.str, days: S.arr(S.obj({ day: S.int, note: S.str, recipe: RECIPE_ITEM_SCHEMA })) }),
+  })
+  const days = (res.data.days ?? []).filter((d) => d?.recipe?.title).map((d) => ({ ...d, recipe: sanitizeRecipe(d.recipe) }))
+  if (!days.length) throw new Error('Die Kette konnte nicht geplant werden.')
+  return { title: res.data.title || 'Zutaten-Kette', days, model: res.model }
 }

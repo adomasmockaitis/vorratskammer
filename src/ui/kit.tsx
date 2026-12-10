@@ -37,18 +37,14 @@ export function SectionTitle({ children, action }: { children: ReactNode; action
 }
 
 export function Card({ children, className, onClick }: { children: ReactNode; className?: string; onClick?: () => void }) {
-  return (
-    <div
-      onClick={onClick}
-      className={cx(
-        'rounded-card border border-line bg-card shadow-card',
-        onClick && 'tap cursor-pointer',
-        className ?? 'p-4',
-      )}
-    >
-      {children}
-    </div>
-  )
+  const cls = cx('rounded-card border border-line bg-card shadow-card', onClick && 'tap cursor-pointer w-full text-left', className ?? 'p-4')
+  if (onClick)
+    return (
+      <button type="button" onClick={onClick} className={cls}>
+        {children}
+      </button>
+    )
+  return <div className={cls}>{children}</div>
 }
 
 // ---------- Buttons ----------
