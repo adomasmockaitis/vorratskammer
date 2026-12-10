@@ -115,12 +115,12 @@ export function RecipeCard({ recipe, matchScore, explore, onClick, index = 0 }: 
       <div className="relative">
         <RecipeHero recipe={recipe} />
         {explore && (
-          <div className="absolute bottom-3 left-3 rounded-full bg-white/80 px-2.5 py-1 text-[11px] font-bold text-ink backdrop-blur">
+          <div className="absolute bottom-3 left-3 rounded-full bg-white/85 px-2.5 py-1 text-[11px] font-bold text-[#1C1917] backdrop-blur">
             Mal was Neues
           </div>
         )}
         {matchScore != null && (
-          <div className="absolute top-3 right-3 flex items-center gap-1 rounded-full bg-ink/85 px-2.5 py-1 text-[12px] font-bold text-white backdrop-blur">
+          <div className="absolute top-3 right-3 flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-1 text-[12px] font-bold text-white backdrop-blur">
             <Sparkles className="size-3.5" />
             <span className="num">{Math.round(matchScore)} %</span>
           </div>

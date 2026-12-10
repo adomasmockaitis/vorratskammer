@@ -83,5 +83,5 @@ Aufbau, Datenbank-Schema und KI-Router: [ARCHITEKTUR.md](ARCHITEKTUR.md)
 
 ### Fahrplan
 - **Phase 1 – Core** ✅ Scanner, Vorrat, Rezepte, Koch-Modus, Tracking, Backup
-- **Phase 2 – Geschmack:** lernendes Geschmacksprofil (Embeddings), Geschmacks-Radar und -Galaxie, Kalender und Trends, Wetter-Kontext, Swipe zum Einstieg
+- **Phase 2 – Geschmack** ✅ lernendes Geschmacksprofil (Embeddings), Geschmacks-Radar und -Galaxie, Kalender und Trends, Wetter-Kontext, Swipe zum Einstieg
 - **Phase 3 – Extras:** Angebots-Finder für Prospekte mit Deal-Score, Supermarkt-Spontan-Check, Rezept-Import aus YouTube/Videos/Text, 3-Tage-Resteplan

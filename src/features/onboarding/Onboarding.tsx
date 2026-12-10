@@ -21,6 +21,7 @@ import { db } from '../../db/db'
 import { computeMacroGoals } from '../../lib/macros'
 import type { BodyData, Macros } from '../../types'
 import { Button, Card, Field, IconButton, Toggle, aiErrorText, cx, inputClass, toast } from '../../ui/kit'
+import { SwipeDeck } from '../swipe/SwipeDeck'
 import {
   ApplianceSelector,
   DEFAULT_BODY,
@@ -59,6 +60,11 @@ const STEPS = [
     subtitle: 'Alles optional – kannst du später im Profil jederzeit anpassen.',
   },
   {
+    eyebrow: 'Startprofil',
+    title: 'Was magst du so?',
+    subtitle: 'Wische dich kurz durch ein paar Gerichte – optional, aber hilft direkt beim Start.',
+  },
+  {
     eyebrow: 'Ernährungsziele',
     title: 'Kalorien & Makros tracken?',
     subtitle: 'Wenn du magst, berechnen wir dir passende Tagesziele als Orientierung.',
@@ -87,6 +93,7 @@ export default function Onboarding() {
   const [shelfItems, setShelfItems] = useState<ShelfDraftItem[]>(() => createDefaultShelf())
   const [diet, setDiet] = useState<string[]>([])
   const [dislikes, setDislikes] = useState<string[]>([])
+  const [swipeLikes, setSwipeLikes] = useState<number | null>(null)
   const [trackingEnabled, setTrackingEnabled] = useState(false)
   const [body, setBody] = useState<BodyData>(DEFAULT_BODY)
   const [macroGoals, setMacroGoals] = useState<Macros>(() => computeMacroGoals(DEFAULT_BODY))
@@ -340,7 +347,34 @@ export default function Onboarding() {
               />
             )}
 
-            {step === 5 && (
+            {step === 5 &&
+              (swipeLikes === null ? (
+                <SwipeDeck
+                  compact
+                  onDone={(likes) => {
+                    setSwipeLikes(likes)
+                    setStep(6)
+                  }}
+                />
+              ) : (
+                <Card className="space-y-4 p-5 text-center">
+                  <div className="mx-auto grid size-12 place-items-center rounded-2xl bg-sage-soft text-sage">
+                    <Sparkles className="size-6" />
+                  </div>
+                  <div>
+                    <p className="text-[17px] font-bold">Dein Startprofil steht</p>
+                    <p className="mt-1 text-[14px] text-ink-2">
+                      <span className="num font-bold text-ink">{swipeLikes}</span>{' '}
+                      {swipeLikes === 1 ? 'Gericht' : 'Gerichte'} gemocht
+                    </p>
+                  </div>
+                  <Button type="button" variant="soft" size="sm" onClick={() => setSwipeLikes(null)}>
+                    Nochmal swipen
+                  </Button>
+                </Card>
+              ))}
+
+            {step === 6 && (
               <div className="space-y-4">
                 <Card className="flex items-center justify-between gap-3 p-4">
                   <div>
@@ -367,7 +401,7 @@ export default function Onboarding() {
               </div>
             )}
 
-            {step === 6 && (
+            {step === 7 && (
               <div className="space-y-3">
                 <Card className="space-y-3.5 p-4">
                   <div className="flex items-center gap-2 text-sage">
@@ -396,6 +430,12 @@ export default function Onboarding() {
                       <span className="text-ink-3">Ernährung</span>
                       <span className="text-right font-semibold text-ink">{diet.length ? diet.join(', ') : 'Alles erlaubt'}</span>
                     </div>
+                    {swipeLikes !== null && (
+                      <div className="flex items-start justify-between gap-4 border-b border-line pb-2.5">
+                        <span className="text-ink-3">Startprofil</span>
+                        <span className="num text-right font-semibold text-ink">{swipeLikes} Likes</span>
+                      </div>
+                    )}
                     <div className="flex items-start justify-between gap-4">
                       <span className="text-ink-3">Makro-Tracking</span>
                       <span className="num text-right font-semibold text-ink">
@@ -431,7 +471,16 @@ export default function Onboarding() {
             <div />
           )}
 
-          {step < STEPS.length - 1 ? (
+          {step === 5 && swipeLikes === null ? (
+            <Button
+              type="button"
+              variant="ghost"
+              className="ml-auto"
+              onClick={() => setStep(6)}
+            >
+              Überspringen
+            </Button>
+          ) : step < STEPS.length - 1 ? (
             <Button
               type="button"
               className="ml-auto flex-1 sm:flex-none"

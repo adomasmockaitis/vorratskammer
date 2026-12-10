@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
   BookOpen,
   Clock,
+  CloudSun,
   Minus,
   Package,
   Plus,
@@ -12,6 +13,9 @@ import {
 } from 'lucide-react'
 import { CRAVING_CHIPS } from '../../app/constants'
 import { db } from '../../db/db'
+import { cachedWeather, getWeather, weatherEnabled, type WeatherNow } from '../../lib/weather'
+import { rankRecipes, type Ranking } from '../../ml/actions'
+import { isBlocked } from '../../ml/taste'
 import type { Recipe } from '../../types'
 import { RecipeCard, RecipeHero } from '../../ui/RecipeCard'
 import {
@@ -88,6 +92,26 @@ export default function CookPage() {
   const [batchIds, setBatchIds] = useState<number[] | null>(null)
   const [placeholderIdx, setPlaceholderIdx] = useState(0)
   const [loadingLineIdx, setLoadingLineIdx] = useState(0)
+  const [weather, setWeather] = useState<WeatherNow | null>(() => (weatherEnabled() ? cachedWeather() : null))
+  const [blockedState, setBlockedState] = useState<{ visible: Recipe[]; blockedLabels: string[] }>({
+    visible: [],
+    blockedLabels: [],
+  })
+  const [batchRanking, setBatchRanking] = useState<Ranking | null>(null)
+  const [cookbookRanking, setCookbookRanking] = useState<Ranking | null>(null)
+
+  useEffect(() => {
+    if (!weatherEnabled() || weather) return
+    let cancelled = false
+    getWeather(false)
+      .then((w) => {
+        if (!cancelled && w) setWeather(w)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [weather])
 
   useEffect(() => {
     const m = searchParams.get('modus')
@@ -114,6 +138,19 @@ export default function CookPage() {
   }, [loading])
 
   const pantryCount = useLiveQuery(() => db.pantry.count(), [])
+  const embeddingCount = useLiveQuery(() => db.embeddings.count(), []) ?? 0
+  const lockedDislikesKey =
+    useLiveQuery(async () => {
+      const rows = await db.preferences
+        .where('kind')
+        .equals('mag_nicht')
+        .filter((p) => p.locked)
+        .toArray()
+      return rows
+        .map((r) => r.label)
+        .sort()
+        .join('|')
+    }, []) ?? ''
 
   const batchRecipes = useLiveQuery(async () => {
     if (batchIds && batchIds.length > 0) {
@@ -131,6 +168,135 @@ export default function CookPage() {
     const rows = await db.recipes.where('status').anyOf(['gespeichert', 'gekocht']).toArray()
     return rows.sort((a, b) => b.createdAt - a.createdAt)
   }, [])
+
+  useEffect(() => {
+    if (!batchRecipes || batchRecipes.length === 0) {
+      setBlockedState({ visible: [], blockedLabels: [] })
+      return
+    }
+    let cancelled = false
+    Promise.all(
+      batchRecipes.map(async (recipe) => ({
+        recipe,
+        label: await isBlocked(recipe),
+      })),
+    )
+      .then((results) => {
+        if (cancelled) return
+        const visible: Recipe[] = []
+        const blockedLabels: string[] = []
+        for (const item of results) {
+          if (item.label) blockedLabels.push(item.label)
+          else visible.push(item.recipe)
+        }
+        setBlockedState({ visible, blockedLabels })
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [batchRecipes, lockedDislikesKey])
+
+  const visibleBatchIds = useMemo(
+    () => blockedState.visible.map((r) => r.id).filter((id): id is number => id != null),
+    [blockedState.visible],
+  )
+  const visibleBatchKey = visibleBatchIds.join(',')
+
+  const cookbookIds = useMemo(
+    () => (cookbook ?? []).map((r) => r.id).filter((id): id is number => id != null),
+    [cookbook],
+  )
+  const cookbookKey = cookbookIds.join(',')
+
+  useEffect(() => {
+    if (visibleBatchIds.length === 0) {
+      setBatchRanking(null)
+      return
+    }
+    let cancelled = false
+    rankRecipes(visibleBatchIds)
+      .then((res) => {
+        if (!cancelled) setBatchRanking(res)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [visibleBatchKey, embeddingCount])
+
+  useEffect(() => {
+    if (cookbookIds.length === 0) {
+      setCookbookRanking(null)
+      return
+    }
+    let cancelled = false
+    rankRecipes(cookbookIds)
+      .then((res) => {
+        if (!cancelled) setCookbookRanking(res)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [cookbookKey, embeddingCount])
+
+  const orderedBatch = useMemo(() => {
+    const items = blockedState.visible
+    if (!batchRanking || batchRanking.order.length === 0) return items
+    const byId = new Map<number, Recipe>()
+    for (const r of items) {
+      if (r.id != null) byId.set(r.id, r)
+    }
+    const ordered: Recipe[] = []
+    const seen = new Set<number>()
+    for (const id of batchRanking.order) {
+      const r = byId.get(id)
+      if (r) {
+        ordered.push(r)
+        seen.add(id)
+      }
+    }
+    for (const r of items) {
+      if (r.id == null || !seen.has(r.id)) ordered.push(r)
+    }
+    return ordered
+  }, [blockedState.visible, batchRanking])
+
+  const orderedCookbook = useMemo(() => {
+    const items = cookbook ?? []
+    if (!cookbookRanking || cookbookRanking.order.length === 0) return items
+    const byId = new Map<number, Recipe>()
+    for (const r of items) {
+      if (r.id != null) byId.set(r.id, r)
+    }
+    const ordered: Recipe[] = []
+    const seen = new Set<number>()
+    for (const id of cookbookRanking.order) {
+      const r = byId.get(id)
+      if (r) {
+        ordered.push(r)
+        seen.add(id)
+      }
+    }
+    for (const r of items) {
+      if (r.id == null || !seen.has(r.id)) ordered.push(r)
+    }
+    return ordered
+  }, [cookbook, cookbookRanking])
+
+  const blockedNotice = useMemo(() => {
+    const count = blockedState.blockedLabels.length
+    if (!count) return null
+    const uniqueLabels = Array.from(new Set(blockedState.blockedLabels))
+    if (count === 1) return `1 Vorschlag wegen „${uniqueLabels[0]}“ ausgeblendet`
+    if (uniqueLabels.length === 1) return `${count} Vorschläge wegen „${uniqueLabels[0]}“ ausgeblendet`
+    return `${count} Vorschläge wegen ${uniqueLabels.map((l) => `„${l}“`).join(', ')} ausgeblendet`
+  }, [blockedState.blockedLabels])
+
+  const showNotReadyHint =
+    (orderedBatch.length > 0 && batchRanking != null && !batchRanking.ready) ||
+    (orderedBatch.length === 0 && orderedCookbook.length > 0 && cookbookRanking != null && !cookbookRanking.ready)
 
   const handleModeChange = (next: 'vorrat' | 'craving') => {
     setMode(next)
@@ -173,7 +339,19 @@ export default function CookPage() {
 
   return (
     <Page>
-      <PageHeader eyebrow="Worauf hast du Lust?" title="Kochen" />
+      <PageHeader
+        eyebrow="Worauf hast du Lust?"
+        title="Kochen"
+        right={
+          weatherEnabled() && weather ? (
+            <div className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-3 py-1.5 text-[12px] font-semibold text-ink-2 shadow-card">
+              <CloudSun className="size-3.5 text-amber" />
+              <span className="num text-ink">{weather.tempC} °C</span>
+              <span>· {weather.label}</span>
+            </div>
+          ) : undefined
+        }
+      />
 
       <div className="space-y-4">
         <Segmented
@@ -402,11 +580,26 @@ export default function CookPage() {
           <SectionTitle>
             {batchIds ? 'Deine frischen Ideen' : 'Letzte Vorschläge'}
           </SectionTitle>
+          {blockedNotice && (
+            <p className="mb-3 rounded-2xl bg-card-2 px-3.5 py-2 text-[12px] font-medium text-ink-2">
+              {blockedNotice}
+            </p>
+          )}
+          {showNotReadyHint && (
+            <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl bg-card-2 px-3.5 py-2.5 text-[12px] text-ink-2">
+              <span>Match-Score erscheint, sobald dein Geschmacksprofil steht</span>
+              <Link to="/swipe" className="shrink-0 font-semibold text-terra">
+                Swipe starten
+              </Link>
+            </div>
+          )}
           <div className="space-y-4">
-            {batchRecipes.map((recipe, idx) => (
+            {orderedBatch.map((recipe, idx) => (
               <RecipeCard
                 key={recipe.id ?? `${recipe.title}-${idx}`}
                 recipe={recipe}
+                matchScore={recipe.id != null ? batchRanking?.scores.get(recipe.id) : undefined}
+                explore={recipe.id != null && recipe.id === batchRanking?.exploreId}
                 index={idx}
                 onClick={() => recipe.id != null && navigate(`/kochen/rezept/${recipe.id}`)}
               />
@@ -419,9 +612,9 @@ export default function CookPage() {
       <section>
         <SectionTitle
           action={
-            cookbook && cookbook.length > 0 ? (
+            orderedCookbook.length > 0 ? (
               <span className="num text-[12px] font-semibold text-ink-3">
-                {cookbook.length} {cookbook.length === 1 ? 'Rezept' : 'Rezepte'}
+                {orderedCookbook.length} {orderedCookbook.length === 1 ? 'Rezept' : 'Rezepte'}
               </span>
             ) : undefined
           }
@@ -429,43 +622,67 @@ export default function CookPage() {
           Kochbuch
         </SectionTitle>
 
-        {cookbook && cookbook.length > 0 ? (
+        {orderedBatch.length === 0 && showNotReadyHint && (
+          <div className="mb-3 flex items-center justify-between gap-2 rounded-2xl bg-card-2 px-3.5 py-2.5 text-[12px] text-ink-2">
+            <span>Match-Score erscheint, sobald dein Geschmacksprofil steht</span>
+            <Link to="/swipe" className="shrink-0 font-semibold text-terra">
+              Swipe starten
+            </Link>
+          </div>
+        )}
+
+        {orderedCookbook.length > 0 ? (
           <div className="no-scrollbar -mx-4 flex gap-3 overflow-x-auto px-4 pb-2">
-            {cookbook.map((r) => (
-              <article
-                key={r.id}
-                onClick={() => r.id != null && navigate(`/kochen/rezept/${r.id}`)}
-                className="tap w-56 shrink-0 cursor-pointer overflow-hidden rounded-card border border-line bg-card shadow-card"
-              >
-                <div className="relative">
-                  <RecipeHero recipe={r} />
-                  <span
-                    className={cx(
-                      'absolute top-3 right-3 rounded-full px-2 py-0.5 text-[11px] font-bold backdrop-blur',
-                      r.status === 'gekocht'
-                        ? 'bg-sage text-white'
-                        : 'bg-card/90 text-ink',
-                    )}
-                  >
-                    {r.status === 'gekocht' ? 'Gekocht' : 'Gespeichert'}
-                  </span>
-                </div>
-                <div className="p-3.5">
-                  <h3 className="line-clamp-2 text-[15px] leading-snug font-bold">{r.title}</h3>
-                  <div className="mt-2 flex items-center justify-between text-[12px] text-ink-3">
-                    <span className="flex items-center gap-1">
-                      <Clock className="size-3.5" />
-                      <span className="num font-semibold text-ink-2">{r.timeMinutes} min</span>
+            {orderedCookbook.map((r) => {
+              const score = r.id != null ? cookbookRanking?.scores.get(r.id) : undefined
+              const isExplore = r.id != null && r.id === cookbookRanking?.exploreId
+              return (
+                <article
+                  key={r.id}
+                  onClick={() => r.id != null && navigate(`/kochen/rezept/${r.id}`)}
+                  className="tap w-56 shrink-0 cursor-pointer overflow-hidden rounded-card border border-line bg-card shadow-card"
+                >
+                  <div className="relative">
+                    <RecipeHero recipe={r} />
+                    <span
+                      className={cx(
+                        'absolute top-3 right-3 rounded-full px-2 py-0.5 text-[11px] font-bold backdrop-blur',
+                        r.status === 'gekocht'
+                          ? 'bg-sage text-white'
+                          : 'bg-card/90 text-ink',
+                      )}
+                    >
+                      {r.status === 'gekocht' ? 'Gekocht' : 'Gespeichert'}
                     </span>
-                    {r.macrosPerPortion && (
-                      <span className="num font-semibold text-sage">
-                        {Math.round(r.macrosPerPortion.kcal)} kcal
+                    {isExplore && (
+                      <span className="absolute bottom-2.5 left-3 rounded-full bg-white/85 px-2 py-0.5 text-[10px] font-bold text-ink backdrop-blur">
+                        Mal was Neues
+                      </span>
+                    )}
+                    {score != null && (
+                      <span className="absolute right-3 bottom-2.5 flex items-center gap-1 rounded-full bg-ink/85 px-2 py-0.5 text-[11px] font-bold text-white backdrop-blur">
+                        <Sparkles className="size-3" />
+                        <span className="num">{Math.round(score)} %</span>
                       </span>
                     )}
                   </div>
-                </div>
-              </article>
-            ))}
+                  <div className="p-3.5">
+                    <h3 className="line-clamp-2 text-[15px] leading-snug font-bold">{r.title}</h3>
+                    <div className="mt-2 flex items-center justify-between text-[12px] text-ink-3">
+                      <span className="flex items-center gap-1">
+                        <Clock className="size-3.5" />
+                        <span className="num font-semibold text-ink-2">{r.timeMinutes} min</span>
+                      </span>
+                      {r.macrosPerPortion && (
+                        <span className="num font-semibold text-sage">
+                          {Math.round(r.macrosPerPortion.kcal)} kcal
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              )
+            })}
           </div>
         ) : (
           <Card>

@@ -9,11 +9,13 @@ import {
   Clock,
   CookingPot,
   Euro,
+  Heart,
   Info,
   Minus,
   Play,
   Plus,
   ShoppingBasket,
+  Sparkles,
   ThumbsDown,
   UtensilsCrossed,
 } from 'lucide-react'
@@ -23,6 +25,7 @@ import { db } from '../../db/db'
 import { computePricePerPortion, computeRecipeMacros } from '../../lib/nutrition'
 import { isDamped, scaleIngredients, toolsFromProfile, type ScaledIngredient } from '../../lib/scaler'
 import { formatClock } from '../../lib/timers'
+import { rankRecipes, recordInteraction } from '../../ml/actions'
 import type { RecipeIngredient } from '../../types'
 import { RecipeHero } from '../../ui/RecipeCard'
 import {
@@ -63,18 +66,49 @@ export default function RecipeDetail() {
 
   const pantry = useLiveQuery(() => db.pantry.toArray(), [])
   const shelf = useLiveQuery(() => db.shelf.toArray(), [])
+  const embeddingCount = useLiveQuery(() => db.embeddings.count(), []) ?? 0
+  const likeRows = useLiveQuery(
+    () =>
+      Number.isFinite(recipeId) && recipeId > 0
+        ? db.interactions
+            .where('recipeId')
+            .equals(recipeId)
+            .filter((i) => i.type === 'like')
+            .toArray()
+        : [],
+    [recipeId],
+  )
 
   const recipe = state?.recipe
+  const liked = (likeRows?.length ?? 0) > 0
 
   const [portions, setPortions] = useState(2)
   const [swapIndex, setSwapIndex] = useState<number | null>(null)
   const [eatenOpen, setEatenOpen] = useState(false)
+  const [matchScore, setMatchScore] = useState<number | null>(null)
 
   useEffect(() => {
     if (recipe) {
       setPortions(recipe.basePortions || 2)
     }
   }, [recipe?.id, recipe?.basePortions])
+
+  useEffect(() => {
+    const idNum = recipe?.id
+    if (idNum == null) {
+      setMatchScore(null)
+      return
+    }
+    let cancelled = false
+    rankRecipes([idNum])
+      .then((res) => {
+        if (!cancelled) setMatchScore(res.scores.get(idNum) ?? null)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [recipe?.id, embeddingCount])
 
   const tools = useMemo(
     () => toolsFromProfile(profile?.measuringTools ?? []),
@@ -139,16 +173,25 @@ export default function RecipeDetail() {
     const nextStatus = recipe.status === 'gespeichert' ? 'vorschlag' : 'gespeichert'
     await db.recipes.update(recipe.id, { status: nextStatus })
     if (nextStatus === 'gespeichert') {
-      await db.interactions.add({
-        recipeId: recipe.id,
-        recipeTitle: recipe.title,
-        type: 'gespeichert',
-        at: Date.now(),
-        guest: recipe.guest,
-      })
+      await recordInteraction(recipe.id, 'gespeichert')
       toast('Im Kochbuch gespeichert')
     } else {
       toast('Aus dem Kochbuch entfernt', 'info')
+    }
+  }
+
+  const handleToggleLike = async () => {
+    if (recipe.id == null) return
+    if (!liked) {
+      await recordInteraction(recipe.id, 'like')
+      toast('Gefällt dir – fürs Profil gemerkt')
+    } else {
+      await db.interactions
+        .where('recipeId')
+        .equals(recipe.id)
+        .filter((i) => i.type === 'like')
+        .delete()
+      toast('Like entfernt', 'info')
     }
   }
 
@@ -164,13 +207,7 @@ export default function RecipeDetail() {
   const handleDiscard = async () => {
     if (recipe.id == null) return
     await db.recipes.update(recipe.id, { status: 'verworfen' })
-    await db.interactions.add({
-      recipeId: recipe.id,
-      recipeTitle: recipe.title,
-      type: 'skip',
-      at: Date.now(),
-      guest: recipe.guest,
-    })
+    await recordInteraction(recipe.id, 'skip')
     toast('Verworfen', 'info')
     navigate('/kochen')
   }
@@ -257,7 +294,15 @@ export default function RecipeDetail() {
       <Page className="pb-44">
         {/* Kopfbereich */}
         <header className="pt-4">
-          <h1 className="text-[26px] leading-tight font-bold">{recipe.title}</h1>
+          <div className="flex items-start justify-between gap-3">
+            <h1 className="text-[26px] leading-tight font-bold">{recipe.title}</h1>
+            {matchScore != null && (
+              <span className="mt-1 inline-flex shrink-0 items-center gap-1 rounded-full bg-sage-soft px-2.5 py-1 text-[12px] font-bold text-sage">
+                <Sparkles className="size-3.5" />
+                <span className="num">{Math.round(matchScore)} %</span>
+              </span>
+            )}
+          </div>
           {recipe.subtitle && (
             <p className="mt-1 text-[15px] text-ink-2">{recipe.subtitle}</p>
           )}
@@ -433,11 +478,11 @@ export default function RecipeDetail() {
 
       {/* Sticky Aktionsleiste über der BottomNav */}
       <div className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+59px)] z-30 border-t border-line bg-bg/92 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-xl items-center gap-2 px-4 py-2.5">
+        <div className="mx-auto flex max-w-xl items-center gap-1.5 px-4 py-2.5">
           <Button
             variant="primary"
             size="md"
-            className="flex-1"
+            className="flex-1 whitespace-nowrap px-4"
             icon={<Play className="size-4" />}
             onClick={() => navigate(`/kochen/modus/${recipe.id}?portionen=${portions}`)}
           >
@@ -445,10 +490,25 @@ export default function RecipeDetail() {
           </Button>
 
           <IconButton
+            label={liked ? 'Gefällt mir nicht mehr' : 'Gefällt mir'}
+            aria-pressed={liked}
+            onClick={handleToggleLike}
+            className={cx(
+              'size-10 shrink-0',
+              liked && 'bg-terra-soft text-terra',
+            )}
+          >
+            <Heart
+              className="size-5"
+              fill={liked ? 'currentColor' : 'none'}
+            />
+          </IconButton>
+
+          <IconButton
             label={recipe.status === 'gespeichert' ? 'Gespeichert' : 'Rezept speichern'}
             onClick={handleSave}
             className={cx(
-              'size-11',
+              'size-10 shrink-0',
               recipe.status === 'gespeichert' && 'bg-sage-soft text-sage',
             )}
           >
@@ -461,7 +521,7 @@ export default function RecipeDetail() {
           <IconButton
             label="Fehlendes auf Einkaufsliste"
             onClick={handleAddMissing}
-            className="size-11"
+            className="size-10 shrink-0"
           >
             <ShoppingBasket className="size-5" />
           </IconButton>
@@ -469,7 +529,7 @@ export default function RecipeDetail() {
           <IconButton
             label="Nicht mein Ding"
             onClick={handleDiscard}
-            className="size-11 text-berry"
+            className="size-10 shrink-0 text-berry"
           >
             <ThumbsDown className="size-5" />
           </IconButton>

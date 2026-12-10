@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
 import { AlertCircle, ExternalLink, Eye, EyeOff, KeyRound, RotateCcw } from 'lucide-react'
 import {
   EMBEDDING_CHAIN,
@@ -9,6 +10,8 @@ import {
   testApiKey,
 } from '../../ai/aiRouter'
 import { getApiKey, setApiKey } from '../../ai/apiKey'
+import { db } from '../../db/db'
+import { processQueue } from '../../ml/embeddings'
 import { Button, Card, Field, IconButton, Sheet, Toggle, aiErrorText, cx, inputClass, toast } from '../../ui/kit'
 
 const MODEL_GROUPS: { label: string; models: string[] }[] = [
@@ -48,6 +51,8 @@ export function AiSection({
 
   const [, setStateRev] = useState(0)
   const [now, setNow] = useState(() => Date.now())
+  const queueCount = useLiveQuery(() => db.embeddingQueue.count(), []) ?? 0
+  const [learning, setLearning] = useState(false)
 
   useEffect(() => {
     const unsub = subscribeModelState(() => {
@@ -111,6 +116,25 @@ export function AiSection({
     toast('Cooldowns zurückgesetzt')
   }
 
+  const handleProcessQueue = async () => {
+    if (learning) return
+    setLearning(true)
+    try {
+      const done = await processQueue()
+      if (done > 0) {
+        toast(`${done} ${done === 1 ? 'Eintrag' : 'Einträge'} eingelernt`)
+      } else if (queueCount > 0) {
+        toast('0 Einträge eingelernt – prüfe API-Key oder Verbindung.', 'info')
+      } else {
+        toast('0 offene Einträge – alles eingelernt', 'info')
+      }
+    } catch (e) {
+      toast(aiErrorText(e), 'error')
+    } finally {
+      setLearning(false)
+    }
+  }
+
   return (
     <>
       <Card className="space-y-4 p-4">
@@ -130,6 +154,25 @@ export function AiSection({
             <p className="text-[12px] text-ink-3">Zeigt kurz, welches Modell geantwortet hat</p>
           </div>
           <Toggle checked={showModelBadge} onChange={onToggleBadge} label="Modell-Hinweis anzeigen" />
+        </div>
+
+        <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
+          <div className="min-w-0">
+            <p className="text-[14px] font-semibold">Embedding-Queue</p>
+            <p className="text-[12px] text-ink-3">
+              <span className="num font-semibold text-ink-2">{queueCount}</span>{' '}
+              {queueCount === 1 ? 'offener Eintrag' : 'offene Einträge'}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="soft"
+            size="sm"
+            loading={learning}
+            onClick={() => void handleProcessQueue()}
+          >
+            Jetzt einlernen
+          </Button>
         </div>
 
         <div className="space-y-4 border-t border-line pt-4">

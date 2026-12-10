@@ -1,8 +1,10 @@
-import { useState } from 'react'
-import { ChevronRight, Flame, Monitor, Moon, RotateCcw, Salad, Sun, Utensils } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { ChevronRight, CloudSun, Flame, Monitor, Moon, RotateCcw, Salad, Sparkles, Sun, Utensils } from 'lucide-react'
 import { MEASURING_TOOLS, applianceLabel } from '../../app/constants'
 import { updateProfile, useProfile } from '../../app/useProfile'
 import { computeMacroGoals } from '../../lib/macros'
+import { cachedWeather, disableWeather, getWeather, weatherEnabled, type WeatherNow } from '../../lib/weather'
 import type { BodyData, Macros, UserProfile } from '../../types'
 import { Button, Card, Page, PageHeader, SectionTitle, Segmented, Sheet, Skeleton, Toggle, aiErrorText, toast } from '../../ui/kit'
 import {
@@ -16,7 +18,25 @@ import { AiSection } from './AiSection'
 import { DataSection } from './DataSection'
 
 export default function ProfilePage() {
+  const navigate = useNavigate()
   const profile = useProfile()
+
+  const [weatherOn, setWeatherOn] = useState(() => weatherEnabled())
+  const [weather, setWeather] = useState<WeatherNow | null>(() => (weatherEnabled() ? cachedWeather() : null))
+  const [weatherLoading, setWeatherLoading] = useState(false)
+
+  useEffect(() => {
+    if (!weatherOn || weather) return
+    let cancelled = false
+    getWeather(false)
+      .then((w) => {
+        if (!cancelled && w) setWeather(w)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [weatherOn, weather])
 
   const [kitchenOpen, setKitchenOpen] = useState(false)
   const [appliancesDraft, setAppliancesDraft] = useState<string[]>([])
@@ -118,6 +138,33 @@ export default function ProfilePage() {
     }
   }
 
+  const handleWeatherToggle = async (next: boolean) => {
+    if (!next) {
+      disableWeather()
+      setWeatherOn(false)
+      setWeather(null)
+      toast('Wetter-Kontext deaktiviert', 'info')
+      return
+    }
+    setWeatherLoading(true)
+    try {
+      const w = await getWeather(true)
+      if (w) {
+        setWeatherOn(true)
+        setWeather(w)
+        toast(`Wetter aktiv: ${w.tempC} °C, ${w.label}`)
+      } else {
+        setWeatherOn(weatherEnabled())
+        toast('Wetter konnte nicht geladen werden.', 'error')
+      }
+    } catch {
+      setWeatherOn(weatherEnabled())
+      toast('Standortberechtigung wurde abgelehnt oder ist nicht verfügbar.', 'error')
+    } finally {
+      setWeatherLoading(false)
+    }
+  }
+
   const applianceLabels = profile.appliances.map(applianceLabel)
   const toolLabels = MEASURING_TOOLS.filter((t) => profile.measuringTools.includes(t.id)).map((t) => t.label)
   const macroSummary = profile.macroGoals
@@ -177,6 +224,49 @@ export default function ProfilePage() {
           </div>
           <ChevronRight className="size-5 shrink-0 text-ink-3" />
         </Card>
+      </div>
+
+      <SectionTitle>Geschmack & Kontext</SectionTitle>
+      <div className="space-y-3">
+        <Card className="p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3.5">
+              <div className="grid size-11 shrink-0 place-items-center rounded-2xl bg-sage-soft text-sage">
+                <CloudSun className="size-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[15px] font-bold">Wetter als Kontext</p>
+                {weatherOn && (
+                  <p className="num truncate text-[13px] font-semibold text-sage">
+                    {weather
+                      ? `${weather.tempC} °C, ${weather.label}`
+                      : weatherLoading
+                        ? 'Wetter wird geladen …'
+                        : 'Aktiv'}
+                  </p>
+                )}
+              </div>
+            </div>
+            <Toggle
+              checked={weatherOn}
+              onChange={(v) => void handleWeatherToggle(v)}
+              label="Wetter als Kontext"
+            />
+          </div>
+          <p className="mt-2.5 text-[12px] text-ink-3">
+            Standort wird nur grob genutzt und bleibt auf dem Gerät.
+          </p>
+        </Card>
+
+        <Button
+          type="button"
+          variant="soft"
+          className="w-full"
+          icon={<Sparkles className="size-4" />}
+          onClick={() => navigate('/swipe')}
+        >
+          Geschmacks-Swipe nochmal machen
+        </Button>
       </div>
 
       <SectionTitle>KI & Modelle</SectionTitle>
