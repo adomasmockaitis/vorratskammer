@@ -1,4 +1,4 @@
-import { extractDealsPage, rateDealUnlocks, verifyDealsPage, type PageDeal } from '../../ai/tasks'
+import { extractDealsPages, rateDealUnlocks, verifyDealsPage, type PageDeal } from '../../ai/tasks'
 import { AiExhaustedError, AiKeyError } from '../../ai/aiRouter'
 import { applianceLabel } from '../../app/constants'
 import { db } from '../../db/db'
@@ -260,19 +260,18 @@ const mostCommon = (vals: (string | undefined)[]) => {
   return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
 }
 
-/** Liest eine Seite, prüft jedes Angebot gegen den gedruckten Grundpreis und lässt Unstimmiges nachprüfen. */
-async function readPage(image: Blob, pageNo: number, today: string, onVerify: () => void) {
-  const res = await extractDealsPage(image, today)
-  const checks = res.deals.map((d) => checkDeal(d))
-  const flaggedIdx = res.deals.map((_, i) => i).filter((i) => checks[i].consistent === false && res.deals[i].cookable)
-  const finalDeals = [...res.deals]
+/** Prüft die Angebote einer Seite gegen den gedruckten Grundpreis und lässt Unstimmiges nachprüfen. */
+async function finishPage(image: Blob, pageNo: number, deals: PageDeal[], onVerify: () => void) {
+  const checks = deals.map((d) => checkDeal(d))
+  const flaggedIdx = deals.map((_, i) => i).filter((i) => checks[i].consistent === false && deals[i].cookable)
+  const finalDeals = [...deals]
   const finalChecks = [...checks]
   if (flaggedIdx.length) {
     onVerify()
     try {
-      const v = await verifyDealsPage(image, flaggedIdx.map((i) => res.deals[i]))
+      const v = await verifyDealsPage(image, flaggedIdx.map((i) => deals[i]))
       flaggedIdx.forEach((origIdx, k) => {
-        const orig = res.deals[origIdx]
+        const orig = deals[origIdx]
         const cand = v.deals.length === flaggedIdx.length ? v.deals[k] : v.deals.find((x) => x.product.trim() === orig.product.trim())
         if (!cand) return
         const c = checkDeal(cand)
@@ -302,8 +301,11 @@ async function readPage(image: Blob, pageNo: number, today: string, onVerify: ()
     }
     out.push({ raw: d, price: c.price, amount, unit, verified: c.consistent === true, uncertain, page: pageNo })
   })
-  return { entries: out, store: res.store, validUntil: res.validUntil }
+  return out
 }
+
+/** Seiten pro Anfrage: wenige Anfragen, aber ein Ausfall kostet nur ein Paket, und die Antwort bleibt kurz genug. */
+const PAGES_PER_REQUEST = 6
 
 export async function importDealsFromFiles(files: File[], onProgress?: (p: DealImportProgress) => void): Promise<DealImportResult> {
   const today = new Date().toISOString().slice(0, 10)
@@ -313,37 +315,74 @@ export async function importDealsFromFiles(files: File[], onProgress?: (p: DealI
   const validUntils: (string | undefined)[] = []
   let failedPages = 0
   let failStreak = 0
+  const total = pages.length
+
+  /** Eine Anfrage; bei "alle Modelle ausgelastet" kurz warten, nach 3 Fehlschlägen in Folge aufgeben. */
+  const request = async (batch: { pageNo: number; image: Blob }[]) => {
+    try {
+      const res = await extractDealsPages(batch, today)
+      failStreak = 0
+      return res
+    } catch (e) {
+      if (e instanceof AiKeyError) throw e
+      failStreak++
+      if (e instanceof AiExhaustedError && failStreak < 3) await new Promise((r) => setTimeout(r, 15000))
+      return null
+    }
+  }
 
   try {
-    for (const [i, src] of pages.entries()) {
-      const pageNo = i + 1
-      onProgress?.({ text: `Lese Seite ${pageNo} von ${pages.length} …`, page: pageNo, total: pages.length })
-      try {
-        const img = await src.render()
-        const res = await readPage(img, pageNo, today, () =>
-          onProgress?.({ text: `Prüfe Preise auf Seite ${pageNo} von ${pages.length} …`, page: pageNo, total: pages.length }),
-        )
-        extracted.push(...res.entries)
+    for (let start = 0; start < total; start += PAGES_PER_REQUEST) {
+      if (failStreak >= 3) {
+        failedPages += total - start
+        break
+      }
+      const nos = Array.from({ length: Math.min(PAGES_PER_REQUEST, total - start) }, (_, k) => start + k + 1)
+      const label = nos.length === 1 ? `Seite ${nos[0]}` : `Seiten ${nos[0]}–${nos[nos.length - 1]}`
+      onProgress?.({ text: `Lese ${label} von ${total} …`, page: nos[0], total })
+      const batch: { pageNo: number; image: Blob }[] = []
+      for (const no of nos) batch.push({ pageNo: no, image: await pages[no - 1].render() })
+
+      // Paket lesen; liefert das Modell nur für wenige Seiten etwas (Paket "verschluckt"), Seiten einzeln nachlesen
+      const byPage = new Map<number, PageDeal[]>()
+      const res = await request(batch)
+      const covered = new Set(res?.deals.map((d) => d.page))
+      const usable = res && (batch.length === 1 || covered.size >= Math.ceil(batch.length / 2))
+      if (usable) {
+        for (const d of res.deals) byPage.set(d.page, [...(byPage.get(d.page) ?? []), d])
         stores.push(res.store)
         validUntils.push(res.validUntil)
-        failStreak = 0
-      } catch (e) {
-        if (e instanceof AiKeyError) throw e
-        failedPages++
-        failStreak++
-        // Alle Modelle gerade ausgelastet: kurz durchatmen, nach 3 Fehlschlägen in Folge abbrechen
-        if (e instanceof AiExhaustedError) {
+      } else {
+        for (const b of batch) {
           if (failStreak >= 3) {
-            if (!extracted.length) throw e
-            break
+            failedPages++
+            continue
           }
-          await new Promise((r) => setTimeout(r, 15000))
+          onProgress?.({ text: `Lese Seite ${b.pageNo} von ${total} einzeln nach …`, page: b.pageNo, total })
+          const single = batch.length > 1 ? await request([b]) : null
+          if (!single) {
+            failedPages++
+            continue
+          }
+          byPage.set(b.pageNo, single.deals)
+          stores.push(single.store)
+          validUntils.push(single.validUntil)
         }
+      }
+
+      for (const b of batch) {
+        const deals = byPage.get(b.pageNo)
+        if (!deals?.length) continue
+        const entries = await finishPage(b.image, b.pageNo, deals, () =>
+          onProgress?.({ text: `Prüfe Preise auf Seite ${b.pageNo} von ${total} …`, page: b.pageNo, total }),
+        )
+        extracted.push(...entries)
       }
     }
   } finally {
     cleanup()
   }
+  if (!extracted.length && failedPages === total && total > 0) throw new AiExhaustedError([])
 
   const store = mostCommon(stores)
   const validUntil = mostCommon(validUntils)

@@ -305,7 +305,6 @@ const PAGE_DEAL_ITEM = S.obj(
   ['product', 'name', 'priceText', 'packText', 'amount', 'unit', 'unitPriceText', 'cookable'],
 )
 
-const PAGE_DEAL_SCHEMA = S.obj({ store: S.str, validUntil: S.str, deals: S.arr(PAGE_DEAL_ITEM) }, ['deals'])
 
 export interface PageDeal {
   product: string
@@ -337,19 +336,35 @@ Felder pro Angebot:
 - cookable: true, wenn man damit kochen kann (keine Süßigkeiten, Knabberzeug, Getränke, Alkohol, Drogerie, Tiernahrung, Haushalt).
 Lass Werbung, Rezeptideen und Kästen ohne Preis weg.`
 
-/** Liest alle Angebote EINER Prospektseite (Bild). */
-export async function extractDealsPage(image: Blob, today: string) {
-  const res = await generate<{ store?: string; validUntil?: string; deals: PageDeal[] }>({
+/**
+ * Liest mehrere Prospektseiten in EINER Anfrage (Test REWE KW 50: 5–8 Seiten pro Anfrage genauso genau wie
+ * einzeln; alle 29 Seiten auf einmal war beim Ersatzmodell unbrauchbar). Jede Seite ist mit "Seite N" markiert,
+ * jedes Angebot bekommt seine Seitennummer zurück.
+ */
+export async function extractDealsPages(pages: { pageNo: number; image: Blob }[], today: string) {
+  const parts: Part[] = [{ text: `Lies alle Angebote dieser ${pages.length === 1 ? 'Prospektseite' : `${pages.length} Prospektseiten`} aus. Lies jede Seite vollständig, keine auslassen.` }]
+  for (const p of pages) {
+    parts.push({ text: `Seite ${p.pageNo}:` })
+    parts.push({ inlineData: { mimeType: p.image.type || 'image/jpeg', data: await blobToBase64(p.image) } })
+  }
+  const res = await generate<{ store?: string; validUntil?: string; deals: (PageDeal & { page?: number })[] }>({
     task: 'prospekt',
     temperature: 0.1,
     system: `Du liest deutsche Supermarkt-Prospekte fehlerfrei aus. Heute ist ${today}.
-Das Bild ist EINE Seite eines Prospekts. Lies jedes Angebot auf dieser Seite einzeln aus.
+Du bekommst ${pages.length === 1 ? 'eine Seite' : 'mehrere Seiten'} eines Prospekts, jede mit "Seite N" markiert. Lies jedes Angebot jeder Seite einzeln aus und gib bei jedem Angebot "page" = N an.
 ${PAGE_RULES}
-"store" = Markt (Rewe, Lidl, Aldi, Edeka, …), falls auf der Seite erkennbar, sonst "". "validUntil" = Enddatum der Angebote als YYYY-MM-DD, falls auf der Seite erkennbar (fehlt das Jahr: nächstes Vorkommen ab heute), sonst "".`,
-    parts: [{ text: 'Lies alle Angebote dieser Prospektseite aus.' }, { inlineData: { mimeType: image.type || 'image/jpeg', data: await blobToBase64(image) } }],
-    schema: PAGE_DEAL_SCHEMA,
+"store" = Markt (Rewe, Lidl, Aldi, Edeka, …), falls erkennbar, sonst "". "validUntil" = Enddatum der Angebote als YYYY-MM-DD, falls erkennbar (fehlt das Jahr: nächstes Vorkommen ab heute), sonst "".`,
+    parts,
+    schema: S.obj(
+      { store: S.str, validUntil: S.str, deals: S.arr({ ...PAGE_DEAL_ITEM, properties: { ...PAGE_DEAL_ITEM.properties, page: S.int }, required: [...PAGE_DEAL_ITEM.required, 'page'] }) },
+      ['deals'],
+    ),
   })
-  return { store: res.data.store, validUntil: res.data.validUntil, deals: (res.data.deals ?? []).filter((d) => d?.name), model: res.model }
+  const valid = new Set(pages.map((p) => p.pageNo))
+  const deals = (res.data.deals ?? [])
+    .filter((d) => d?.name)
+    .map((d) => ({ ...d, page: d.page != null && valid.has(d.page) ? d.page : pages[0].pageNo }))
+  return { store: res.data.store, validUntil: res.data.validUntil, deals, model: res.model }
 }
 
 /** Zweiter Durchgang: liest unstimmige Angebote einer Seite gezielt neu (gründlicheres Modell). */
