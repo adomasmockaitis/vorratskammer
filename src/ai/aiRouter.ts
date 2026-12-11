@@ -12,7 +12,7 @@
 
 import { getApiKey } from './apiKey'
 
-export type AiTask = 'kreativ' | 'schnell' | 'filter' | 'embedding'
+export type AiTask = 'kreativ' | 'schnell' | 'filter' | 'prospekt' | 'pruefen' | 'embedding'
 
 export const TASK_CHAINS: Record<Exclude<AiTask, 'embedding'>, string[]> = {
   kreativ: [
@@ -32,6 +32,24 @@ export const TASK_CHAINS: Record<Exclude<AiTask, 'embedding'>, string[]> = {
     'gemini-3.8-flash',
     'gemma-4-31b-it',
     'gemma-4-26b-a4b-it',
+  ],
+  // Prospekt seitenweise lesen: Flash Lite liest einzelne Seiten im Test sehr genau und schnell
+  prospekt: [
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.6-flash',
+    'gemma-4-31b-it',
+  ],
+  // Zweiter Durchgang für unstimmige Preise: gründlicheres Modell zuerst
+  pruefen: [
+    'gemini-3.8-flash',
+    'gemini-4-hydrogen',
+    'gemini-3.6-flash',
+    'gemini-3-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
   ],
   filter: ['gemini-decision-1', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-31b-it'],
 }

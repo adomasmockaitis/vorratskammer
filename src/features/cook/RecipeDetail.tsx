@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
   ArrowLeft,
@@ -25,6 +25,7 @@ import { useProfile } from '../../app/useProfile'
 import type { SwapOption } from '../../ai/tasks'
 import { db } from '../../db/db'
 import { computePricePerPortion, computeRecipeMacros } from '../../lib/nutrition'
+import { computeRecipeCost, euro, loadCostContext } from '../../lib/recipeCost'
 import { isDamped, scaleIngredients, toolsFromProfile, type ScaledIngredient } from '../../lib/scaler'
 import { formatClock } from '../../lib/timers'
 import { rankRecipes, recordInteraction } from '../../ml/actions'
@@ -33,6 +34,7 @@ import { RecipeHero } from '../../ui/RecipeCard'
 import {
   Button,
   Card,
+  Chip,
   EmptyState,
   IconButton,
   MACRO_COLORS,
@@ -44,7 +46,8 @@ import {
 } from '../../ui/kit'
 import { EatenSheet } from './EatenSheet'
 import { SwapSheet } from './SwapSheet'
-import { addMissingToShopping, isIngredientAvailable } from './recipeService'
+import { addCostLinesToShopping, isIngredientAvailable } from './recipeService'
+import { useRecipeCost } from './useRecipeCost'
 
 export { EatenSheet } from './EatenSheet'
 
@@ -62,9 +65,11 @@ function safeExternalUrl(url: string): string {
 
 export default function RecipeDetail() {
   const { id } = useParams()
+  const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const profile = useProfile()
   const recipeId = Number(id)
+  const storeParam = searchParams.get('store')?.trim() || undefined
 
   const state = useLiveQuery(async () => {
     if (!Number.isFinite(recipeId) || recipeId <= 0) return { ready: true as const, recipe: undefined }
@@ -102,15 +107,45 @@ export default function RecipeDetail() {
   }, [recipe?.chainId])
 
   const [portions, setPortions] = useState(2)
+  const [costStore, setCostStore] = useState<string | undefined>(storeParam)
   const [swapIndex, setSwapIndex] = useState<number | null>(null)
   const [eatenOpen, setEatenOpen] = useState(false)
   const [matchScore, setMatchScore] = useState<number | null>(null)
+
+  const dealStores = useLiveQuery(async () => {
+    const now = Date.now()
+    const all = await db.deals.toArray()
+    const seen = new Set<string>()
+    const list: string[] = []
+    for (const d of all) {
+      if (d.validUntil != null && d.validUntil < now) continue
+      const st = d.store?.trim()
+      if (!st) continue
+      const key = st.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      list.push(st)
+    }
+    return list.sort((a, b) => a.localeCompare(b, 'de'))
+  }, []) ?? []
 
   useEffect(() => {
     if (recipe) {
       setPortions(recipe.basePortions || 2)
     }
   }, [recipe?.id, recipe?.basePortions])
+
+  useEffect(() => {
+    setCostStore(storeParam ?? (recipe?.mode === 'angebot' ? recipe.store?.trim() || undefined : undefined))
+  }, [storeParam, recipe?.id, recipe?.mode, recipe?.store])
+
+  const cost = useRecipeCost(recipe, { store: costStore, portions })
+
+  const availableStores = useMemo(() => {
+    if (!costStore) return dealStores
+    const exists = dealStores.some((s) => s.toLowerCase() === costStore.toLowerCase())
+    return exists ? dealStores : [costStore, ...dealStores]
+  }, [dealStores, costStore])
 
   useEffect(() => {
     const idNum = recipe?.id
@@ -215,9 +250,18 @@ export default function RecipeDetail() {
   }
 
   const handleAddMissing = async () => {
-    const count = await addMissingToShopping(recipe, scaled)
-    if (count === 0) {
+    const lines =
+      cost?.lines ?? computeRecipeCost(recipe, await loadCostContext(costStore), portions).lines
+    const hasMissing = lines.some(
+      (l) => l.source === 'angebot' || l.source === 'schaetzung' || l.source === 'unbekannt',
+    )
+    if (!hasMissing) {
       toast('Alle Zutaten sind schon da', 'info')
+      return
+    }
+    const count = await addCostLinesToShopping(recipe.title, lines)
+    if (count === 0) {
+      toast('Steht schon auf der Einkaufsliste', 'info')
     } else {
       toast(`${count} ${count === 1 ? 'Zutat' : 'Zutaten'} auf die Einkaufsliste gesetzt`)
     }
@@ -264,6 +308,7 @@ export default function RecipeDetail() {
     toast(`${current.name} gegen ${opt.name} getauscht`)
   }
 
+  const displayPortionPrice = cost ? cost.portionCost : recipe.pricePerPortion
   const macros = recipe.macrosPerPortion
 
   const renderIngredientRow = ({ ing, idx }: { ing: ScaledIngredient; idx: number }) => (
@@ -384,11 +429,11 @@ export default function RecipeDetail() {
               <span>{recipe.dishes === 1 ? 'Topf' : 'Töpfe'}</span>
             </span>
 
-            {recipe.pricePerPortion != null && (
+            {displayPortionPrice != null && (
               <span className="flex items-center gap-1">
                 <Euro className="size-3.5 text-ink-3" />
                 <span className="num font-semibold">
-                  {recipe.pricePerPortion.toFixed(2).replace('.', ',')}
+                  {displayPortionPrice.toFixed(2).replace('.', ',')}
                 </span>
                 <span className="text-ink-3">/Port.</span>
               </span>
@@ -517,6 +562,155 @@ export default function RecipeDetail() {
             <div className="space-y-2">{stapleIngredients.map(renderIngredientRow)}</div>
           </div>
         )}
+
+        {/* Was kostet das? */}
+        <SectionTitle>Was kostet das?</SectionTitle>
+        <Card className="space-y-4 p-4">
+          {availableStores.length > 0 && (
+            <div className="no-scrollbar -mx-4 flex gap-2 overflow-x-auto px-4 pb-0.5">
+              <Chip
+                tone="sage"
+                active={!costStore}
+                onClick={() => setCostStore(undefined)}
+                className="h-8 px-3 text-[12px]"
+              >
+                Alle Märkte
+              </Chip>
+              {availableStores.map((st) => (
+                <Chip
+                  key={st}
+                  tone="sage"
+                  active={costStore?.toLowerCase() === st.toLowerCase()}
+                  onClick={() => setCostStore(st)}
+                  className="h-8 px-3 text-[12px]"
+                >
+                  {st}
+                </Chip>
+              ))}
+            </div>
+          )}
+
+          {!cost ? (
+            <div className="space-y-2">
+              <Skeleton className="h-8 w-52" />
+              <Skeleton className="h-4 w-64" />
+              <Skeleton className="h-24 w-full" />
+            </div>
+          ) : (
+            <>
+              <div>
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                  <p className="num text-[22px] font-bold text-ink">
+                    Einkauf: {euro(cost.shopTotal)}
+                  </p>
+                  <p className="num text-[14px] font-semibold text-ink-2">
+                    ca. {euro(cost.portionCost)} pro Portion
+                  </p>
+                </div>
+                <div className="mt-1.5 space-y-0.5 text-[12px] text-ink-3">
+                  {cost.pantryValue > 0 && (
+                    <p className="num">Aus dem Vorrat: hätte {euro(cost.pantryValue)} gekostet</p>
+                  )}
+                  {cost.savings > 0 && (
+                    <p className="num font-semibold text-sage">
+                      Durch Angebote gespart: {euro(cost.savings)}
+                    </p>
+                  )}
+                  {cost.unknownCount > 0 && (
+                    <p className="num font-medium text-amber">
+                      {cost.unknownCount} {cost.unknownCount === 1 ? 'Zutat' : 'Zutaten'} ohne Preis
+                    </p>
+                  )}
+                  <p>Preise ohne Angebot sind Schätzungen</p>
+                </div>
+              </div>
+
+              <div className="divide-y divide-line border-t border-line">
+                {cost.lines
+                  .filter((l) => l.source !== 'regal')
+                  .map((line, idx) => (
+                    <div key={`${line.name}-${idx}`} className="py-2.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[14px] font-semibold text-ink">{line.name}</p>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
+                            {line.source === 'vorrat' && (
+                              <>
+                                <span className="font-semibold text-sage">hast du</span>
+                                {line.valueCost != null && line.valueCost > 0 && (
+                                  <span className="num text-ink-3">
+                                    hätte {euro(line.valueCost)} gekostet
+                                  </span>
+                                )}
+                              </>
+                            )}
+                            {line.source === 'angebot' && (
+                              <>
+                                <span className="rounded-full bg-sage-soft px-2 py-0.5 text-[11px] font-semibold text-sage">
+                                  {line.store ?? 'Angebot'}
+                                </span>
+                                {line.packLabel && (
+                                  <span className="num text-ink-2">{line.packLabel}</span>
+                                )}
+                                {line.uncertain && (
+                                  <span className="rounded-full bg-amber-soft px-2 py-0.5 text-[11px] font-semibold text-amber">
+                                    Bitte prüfen
+                                  </span>
+                                )}
+                                {line.loyalty && (
+                                  <span className="rounded-full bg-card-2 px-2 py-0.5 text-[11px] font-semibold text-ink-2">
+                                    Nur mit App
+                                  </span>
+                                )}
+                              </>
+                            )}
+                            {line.source === 'schaetzung' && (
+                              <span className="num text-ink-3">
+                                {line.packLabel ?? 'Schätzung'}
+                              </span>
+                            )}
+                            {line.source === 'unbekannt' && (
+                              <span className="text-ink-3">Preis unbekannt</span>
+                            )}
+                          </div>
+                          {line.otherStoreDeal && (
+                            <p className="mt-1 text-[11px] font-medium text-terra">
+                              Bei {line.otherStoreDeal.store ?? 'anderem Markt'} im Angebot:{' '}
+                              <span className="num">{euro(line.otherStoreDeal.price)}</span>
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="shrink-0 text-right">
+                          {line.source === 'angebot' && (
+                            <span className="num text-[14px] font-bold text-ink">
+                              {euro(line.shopCost)}
+                            </span>
+                          )}
+                          {line.source === 'schaetzung' && (
+                            <span className="num text-[13px] font-medium text-ink-2">
+                              ca. {euro(line.shopCost)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+
+              <Button
+                type="button"
+                variant="sage"
+                size="sm"
+                icon={<ShoppingBasket className="size-4" />}
+                onClick={() => void handleAddMissing()}
+                className="w-full"
+              >
+                Fehlendes auf die Einkaufsliste
+              </Button>
+            </>
+          )}
+        </Card>
 
         {/* Schritte */}
         <SectionTitle>Zubereitung</SectionTitle>

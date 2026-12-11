@@ -132,6 +132,11 @@ export interface ShoppingItem {
   done: boolean
   addedAt: Timestamp
   recipeTitle?: string
+  store?: string // Markt, wenn aus einem Angebot
+  price?: number // geschätzter oder Angebots-Preis für diesen Eintrag (€)
+  priceSource?: 'angebot' | 'schaetzung'
+  category?: PantryCategory
+  dealId?: number
 }
 
 // ---------- Rezepte ----------
@@ -182,7 +187,9 @@ export interface Recipe {
   macrosPerPortion?: Macros // lokal berechnet
   pricePerPortion?: number
   why?: string // kurze Begründung der KI
-  mode: 'vorrat' | 'craving' | 'import' | 'kette' | 'spontan'
+  mode: 'vorrat' | 'craving' | 'import' | 'kette' | 'spontan' | 'angebot'
+  store?: string // Angebots-Rezept: nur Angebote dieses Markts
+  goals?: DealGoal[] // Angebots-Rezept: gewählte Ziele
   chainId?: string // Zutaten-Kette: gemeinsame ID der 3 Tage
   chainDay?: number // 1–3
   chainTitle?: string
@@ -281,4 +288,14 @@ export interface Deal {
   category?: PantryCategory
   refNormal?: number // Referenz-Normalpreis €/Basis
   unlocks?: number // wie viele neue Gerichte das Angebot mit dem Vorrat ermöglicht (KI-Schätzung)
+  product?: string // Produkttext wie im Prospekt gedruckt
+  unitPriceText?: string // gedruckter Grundpreis, z. B. "1 kg = 9.98"
+  loyalty?: boolean // Preis gilt nur mit App/Karte
+  uncertain?: boolean // Preis passt nach Prüfung nicht zum Grundpreis → bitte checken
+  verified?: boolean // Preis passt zum gedruckten Grundpreis
+  page?: number // Prospektseite
+  importId?: string // gemeinsame ID eines Prospekt-Imports
+  edited?: boolean // vom Nutzer korrigiert
 }
+
+export type DealGoal = 'sparen' | 'protein' | 'schnell' | 'vorrat'

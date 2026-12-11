@@ -2,7 +2,7 @@
  * Alle KI-Aufgaben der App an einer Stelle. UI-Code ruft NUR diese Funktionen auf,
  * nie direkt `generate()`. Jede Funktion = genau ein logischer Request (inkl. Failover im Router).
  */
-import type { Macros, PantryCategory, Recipe, RecipeCategory, ReceiptItem, RecipeIngredient } from '../types'
+import type { DealGoal, Macros, PantryCategory, Recipe, RecipeCategory, ReceiptItem, RecipeIngredient } from '../types'
 import { generate, type Part } from './aiRouter'
 import { blobToBase64, toInlinePart } from '../lib/image'
 
@@ -282,57 +282,92 @@ export async function quickLog(input: { text?: string; image?: Blob; audio?: Blo
   return { ...res.data, items: res.data.items ?? [], model: res.model }
 }
 
-// ---------- 5. Angebots-Trüffelschwein: Prospekt (PDF-Seiten/Screenshots) auslesen ----------
+// ---------- 5. Angebots-Trüffelschwein: Prospekt seitenweise auslesen ----------
+// Jede Prospektseite geht EINZELN als Bild an Gemini: Preis und Produkt stehen immer im selben
+// Kasten derselben Seite, so kann nichts über Seiten hinweg verrutschen. Der gedruckte Grundpreis
+// wird mit ausgelesen und im Code gegengerechnet (lib/deals.ts → checkDeal).
 
-const DEAL_SCHEMA = S.obj({
-  store: S.str,
-  validUntil: S.str,
-  deals: S.arr(
-    S.obj(
-      {
-        name: S.str,
-        brand: S.str,
-        price: S.num,
-        amount: S.num,
-        unit: S.enm(['g', 'kg', 'ml', 'l', 'stk']),
-        category: S.enm(PANTRY_CATEGORIES),
-        cookable: S.bool,
-      },
-      ['name', 'price', 'unit', 'cookable'],
-    ),
-  ),
-})
+const PAGE_DEAL_ITEM = S.obj(
+  {
+    product: S.str,
+    name: S.str,
+    brand: S.str,
+    priceText: S.str,
+    packText: S.str,
+    amount: S.num,
+    unit: S.enm(['g', 'kg', 'ml', 'l', 'stk']),
+    unitPriceText: S.str,
+    regularPriceText: S.str,
+    loyalty: S.bool,
+    category: S.enm(PANTRY_CATEGORIES),
+    cookable: S.bool,
+  },
+  ['product', 'name', 'priceText', 'packText', 'amount', 'unit', 'unitPriceText', 'cookable'],
+)
 
-export interface RawDeal {
+const PAGE_DEAL_SCHEMA = S.obj({ store: S.str, validUntil: S.str, deals: S.arr(PAGE_DEAL_ITEM) }, ['deals'])
+
+export interface PageDeal {
+  product: string
   name: string
   brand?: string
-  price: number
-  amount?: number
+  priceText: string
+  packText: string
+  amount: number
   unit: 'g' | 'kg' | 'ml' | 'l' | 'stk'
+  unitPriceText: string
+  regularPriceText?: string
+  loyalty?: boolean
   category?: PantryCategory
   cookable: boolean
 }
 
-/** Liest Angebote aus Prospekt-Seiten (Bilder) oder Prospekt-Text. */
-export async function extractDeals(input: { images?: Blob[]; text?: string; pdf?: Blob }) {
-  const today = new Date().toISOString().slice(0, 10)
-  const parts: Part[] = [{ text: `Das ist ein Supermarkt-Prospekt. Heute ist ${today}. Lies ALLE Lebensmittel-Angebote aus, von allen Seiten.` }]
-  if (input.pdf) parts.push({ inlineData: { mimeType: 'application/pdf', data: await blobToBase64(input.pdf) } })
-  if (input.text) parts.push({ text: input.text.slice(0, 100000) })
-  for (const img of input.images ?? []) parts.push(await toInlinePart(img))
-  const res = await generate<{ store?: string; validUntil?: string; deals: RawDeal[] }>({
-    task: 'schnell',
-    system: `${TONE}
-Regeln:
-- Nur Lebensmittel. "cookable" = true, wenn man damit kochen kann (keine Süßigkeiten, Softdrinks, Alkohol zum Trinken, Drogerie).
-- "name" = normaler deutscher Zutatenname ohne Marke ("Hähnchenbrustfilet"), Marke in "brand".
-- "price" = Angebotspreis in € für die angegebene Packung. "amount"+"unit" = Packungsgröße (z. B. 500 g, 1 l, 10 stk). Bei "je kg" → amount 1, unit kg.
-- Mehrfachpreise ("2 für 3 €") auf eine Packung umrechnen.
-- "validUntil" = Enddatum der Angebote als YYYY-MM-DD, falls erkennbar. Steht kein Jahr dabei, nimm das Jahr, das zum heutigen Datum passt (nächstes Vorkommen dieses Datums ab heute). Nicht erkennbar → leerer String. "store" = Markt (Rewe, Lidl, …).`,
-    parts,
-    schema: DEAL_SCHEMA,
+const PAGE_RULES = `Jedes Angebot ist ein Kasten: Produktname und Beschreibung stehen im Kasten, der große Preis steht im Preisschild DESSELBEN Kastens. Ordne einen Preis nur dem Produkt im selben Kasten zu.
+Felder pro Angebot:
+- product: Produkttext genau wie gedruckt (Marke + Name), z. B. "ja! Raclette Käse in Scheiben".
+- name: normaler deutscher Zutatenname ohne Marke, z. B. "Raclette-Käse".
+- brand: Marke oder leer.
+- priceText: der große Angebotspreis als Dezimalzahl mit Punkt, z. B. "3.99". Hochgestellte Cent-Ziffern gehören dazu ("1⁴⁹" = "1.49"). Nicht den durchgestrichenen alten Preis und nicht den Grundpreis nehmen. Kein lesbarer Preis → "".
+- packText: Packungsangabe genau wie gedruckt, z. B. "je 400-g-Pckg." oder "135-g-Abtropfgew., je 290-g-Glas".
+- amount + unit: Packungsgröße als Zahl und Einheit (g, kg, ml, l, stk). Mehrstückpackungen ausmultiplizieren (5 x 37 g = 185 g). "je kg" → 1 kg. Steht ein Abtropfgewicht dabei, nimm das Abtropfgewicht. Bei "oder"-Angeboten mit mehreren Größen nimm die Größe, zu der der Grundpreis passt.
+- unitPriceText: gedruckter Grundpreis genau wie gedruckt, z. B. "1 kg = 9.98", sonst "".
+- regularPriceText: durchgestrichener bzw. "statt"/"UVP"-Normalpreis derselben Packung als Dezimalzahl, z. B. "2.49", sonst "". Nicht raten.
+- loyalty: true, wenn der Preis nur mit App, Kundenkarte, Payback oder Coupon gilt. Ein zusätzlicher Bonus (z. B. "0,10 € Bonus") macht den normalen Preis NICHT zum App-Preis.
+- category: Vorratskategorie.
+- cookable: true, wenn man damit kochen kann (keine Süßigkeiten, Knabberzeug, Getränke, Alkohol, Drogerie, Tiernahrung, Haushalt).
+Lass Werbung, Rezeptideen und Kästen ohne Preis weg.`
+
+/** Liest alle Angebote EINER Prospektseite (Bild). */
+export async function extractDealsPage(image: Blob, today: string) {
+  const res = await generate<{ store?: string; validUntil?: string; deals: PageDeal[] }>({
+    task: 'prospekt',
+    temperature: 0.1,
+    system: `Du liest deutsche Supermarkt-Prospekte fehlerfrei aus. Heute ist ${today}.
+Das Bild ist EINE Seite eines Prospekts. Lies jedes Angebot auf dieser Seite einzeln aus.
+${PAGE_RULES}
+"store" = Markt (Rewe, Lidl, Aldi, Edeka, …), falls auf der Seite erkennbar, sonst "". "validUntil" = Enddatum der Angebote als YYYY-MM-DD, falls auf der Seite erkennbar (fehlt das Jahr: nächstes Vorkommen ab heute), sonst "".`,
+    parts: [{ text: 'Lies alle Angebote dieser Prospektseite aus.' }, { inlineData: { mimeType: image.type || 'image/jpeg', data: await blobToBase64(image) } }],
+    schema: PAGE_DEAL_SCHEMA,
   })
-  return { ...res.data, deals: (res.data.deals ?? []).filter((d) => d?.name && d.price > 0), model: res.model }
+  return { store: res.data.store, validUntil: res.data.validUntil, deals: (res.data.deals ?? []).filter((d) => d?.name), model: res.model }
+}
+
+/** Zweiter Durchgang: liest unstimmige Angebote einer Seite gezielt neu (gründlicheres Modell). */
+export async function verifyDealsPage(image: Blob, items: PageDeal[]) {
+  const list = items
+    .map((d, i) => `${i + 1}. ${d.product} | Preis ${d.priceText || '?'} | ${d.packText} | Grundpreis ${d.unitPriceText || '–'}`)
+    .join('\n')
+  const res = await generate<{ deals: PageDeal[] }>({
+    task: 'pruefen',
+    temperature: 0,
+    system: `Du prüfst ausgelesene Angebote eines deutschen Supermarkt-Prospekts. Bei den folgenden Angeboten passt der Preis nicht zum gedruckten Grundpreis (Preis ÷ Menge ≠ Grundpreis) oder der Preis fehlt.
+Schau dir jeden dieser Kästen im Bild genau an und lies Preis, Packungsangabe und Grundpreis neu.
+${PAGE_RULES}
+Gib genau diese Angebote zurück, in derselben Reihenfolge, mit "product" wie in der Liste.`,
+    parts: [{ text: `Zu prüfende Angebote:\n${list}` }, { inlineData: { mimeType: image.type || 'image/jpeg', data: await blobToBase64(image) } }],
+    schema: S.obj({ deals: S.arr(PAGE_DEAL_ITEM) }),
+  })
+  return { deals: res.data.deals ?? [], model: res.model }
 }
 
 /** Wie viele neue Gerichte ein Angebot mit dem Vorrat ermöglicht (ein Request für alle Top-Deals). */
@@ -443,4 +478,54 @@ Rezept-Regeln wie immer: "grams" für alle basePortions, isStaple für Gewürzre
   const days = (res.data.days ?? []).filter((d) => d?.recipe?.title).map((d) => ({ ...d, recipe: sanitizeRecipe(d.recipe) }))
   if (!days.length) throw new Error('Die Kette konnte nicht geplant werden.')
   return { title: res.data.title || 'Zutaten-Kette', days, model: res.model }
+}
+
+// ---------- 9. Rezepte aus Prospekt-Angeboten ----------
+
+export const DEAL_GOAL_TEXT: Record<DealGoal, string> = {
+  sparen: 'SPAREN: so günstig wie möglich – baue die Rezepte um die besten Angebote, wenig Extra-Einkauf.',
+  protein: 'PROTEINREICH: viel Protein pro Portion, passend zu den Makrozielen.',
+  schnell: 'SCHNELL: max. 25 Minuten, wenig Abwasch.',
+  vorrat: 'VORRAT ZUERST: so viel wie möglich aus dem Vorrat, nur 1–3 Angebote dazukaufen.',
+}
+
+export async function dealRecipes(
+  deals: { name: string; store?: string; price: number; pack?: string }[],
+  goals: DealGoal[],
+  ctx: Pick<RecipeContext, 'pantry' | 'shelf' | 'appliances' | 'diet' | 'dislikes' | 'likes' | 'portions' | 'remainingMacros'>,
+  storeName?: string,
+  signal?: AbortSignal,
+) {
+  const lines = [
+    `ANGEBOTE${storeName ? ` (nur ${storeName})` : ''}: ${deals.map((d) => `${d.name} ${d.price.toFixed(2)} €${d.pack ? ` (${d.pack})` : ''}${!storeName && d.store ? ` @${d.store}` : ''}`).join('; ')}`,
+    `VORRAT: ${ctx.pantry.map((p) => `${p.name}${p.expiresInDays != null ? ` (läuft ab in ${p.expiresInDays} T)` : ''}`).join('; ') || 'leer'}`,
+    `GEWÜRZREGAL (immer da): ${ctx.shelf.join(', ') || 'Salz, Pfeffer, Öl'}`,
+    `GERÄTE: ${ctx.appliances.join(', ') || 'Herd'} – nutze nur diese.`,
+    `PORTIONEN: ${ctx.portions}`,
+    `ZIELE: ${goals.length ? goals.map((g) => DEAL_GOAL_TEXT[g]).join(' ') : DEAL_GOAL_TEXT.sparen}`,
+  ]
+  if (ctx.diet.length) lines.push(`ERNÄHRUNG: ${ctx.diet.join(', ')} (strikt)`)
+  if (ctx.dislikes.length) lines.push(`MAG NICHT: ${ctx.dislikes.join(', ')}`)
+  if (ctx.likes?.length) lines.push(`MAG: ${ctx.likes.join(', ')}`)
+  if (goals.includes('protein') && ctx.remainingMacros)
+    lines.push(`OFFENES TAGESBUDGET: ca. ${Math.round(ctx.remainingMacros.kcal)} kcal, ${Math.round(ctx.remainingMacros.protein)} g Protein`)
+
+  const res = await generate<{ recipes: RawRecipe[] }>({
+    task: 'kreativ',
+    system: `${TONE}
+Erzeuge 4 unterschiedliche Rezepte, die gezielt die aktuellen Prospekt-Angebote nutzen (jedes Rezept mindestens 1–2 Angebote als Hauptzutat) und mit dem Vorrat kombinieren.
+Zutaten, die weder Angebot noch Vorrat noch Gewürzregal sind, möglichst vermeiden – höchstens 2 günstige Grundzutaten pro Rezept.
+Nenne Angebots-Zutaten mit demselben Namen wie in der Angebotsliste.
+Regeln:
+- "grams" = exakte Grammzahl für ALLE basePortions zusammen. "display" = lesbare Menge.
+- "inPantry" = true nur für Vorrat/Gewürzregal. "isStaple" = true für Gewürzregal-Zutaten.
+- "scaling" = "gedaempft" für Salz, Gewürze, Öl; sonst "linear". "aiMacros" = Schätzung für genau diese Grammzahl.
+- "why" = ein kurzer Satz, welche Angebote genutzt werden und warum es passt.`,
+    parts: [{ text: lines.join('\n') }],
+    schema: RECIPE_SCHEMA,
+    signal,
+  })
+  const recipes = (res.data.recipes ?? []).filter((r) => r?.title && r.ingredients?.length)
+  if (!recipes.length) throw new Error('Es konnten keine Rezepte erstellt werden.')
+  return { recipes: recipes.map(sanitizeRecipe), model: res.model }
 }

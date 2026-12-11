@@ -59,18 +59,20 @@ export interface DealRating {
   pricePerBase?: number
   base?: BaseUnit
   refNormal?: number
-  refSource?: 'bon' | 'tabelle'
+  refSource?: 'bon' | 'tabelle' | 'prospekt'
   discountPct?: number
   score: number
 }
 
-export async function rateDeal(d: { name: string; price: number; amount?: number; unit?: string; cookable?: boolean; unlocks?: number }): Promise<DealRating> {
+export async function rateDeal(d: { name: string; price: number; amount?: number; unit?: string; cookable?: boolean; unlocks?: number; regularPrice?: number }): Promise<DealRating> {
   if (d.cookable === false) return { score: 0 }
   const ppb = pricePerBase(d.price, d.amount, d.unit)
   if (!ppb) return { score: 0 }
   const ref = findRefPrice(d.name)
   const own = await ownMedian(d.name, ppb.base)
-  const refNormal = own ?? (ref && ref.unit === ppb.base ? ref.normal : undefined)
+  // gedruckter "statt"-Preis schlägt die Tabelle (gleiche Packung → gleicher Grundpreis-Nenner)
+  const printedRegular = d.regularPrice && d.regularPrice > d.price ? (ppb.value * d.regularPrice) / d.price : undefined
+  const refNormal = own ?? printedRegular ?? (ref && ref.unit === ppb.base ? ref.normal : undefined)
   let score = 0
   let discountPct: number | undefined
   if (refNormal) {
@@ -84,10 +86,62 @@ export async function rateDeal(d: { name: string; price: number; amount?: number
     pricePerBase: Math.round(ppb.value * 100) / 100,
     base: ppb.base,
     refNormal: refNormal ? Math.round(refNormal * 100) / 100 : undefined,
-    refSource: own ? 'bon' : refNormal ? 'tabelle' : undefined,
+    refSource: own ? 'bon' : printedRegular ? 'prospekt' : refNormal ? 'tabelle' : undefined,
     discountPct,
     score: Math.round(Math.min(10, score) * 2) / 2,
   }
 }
 
 export const formatBase = (v: number, base: BaseUnit) => `${v.toFixed(2).replace('.', ',')} €/${base === 'stk' ? 'Stk' : base}`
+
+// ---------- Prüfung ausgelesener Prospekt-Angebote ----------
+
+const num = (s?: string) => {
+  const m = /(\d+(?:[.,]\d+)?)/.exec((s ?? '').replace(/\s/g, ''))
+  return m ? Number(m[1].replace(',', '.')) : undefined
+}
+
+/** Gedruckter Grundpreis "1 kg = 9.98" / "(100 g = 1.20)" / "1 l = 1.32" → €/Basis. */
+export function parseUnitPrice(text?: string): { value: number; base: BaseUnit } | null {
+  const t = (text ?? '').toLowerCase().replace(/[()]/g, '').trim()
+  const m = /(\d+(?:[.,]\d+)?)?\s*(kg|g|ml|l|stk|stück|st\.?)\s*=\s*(\d+(?:[.,]\d+)?)/.exec(t)
+  if (!m) return null
+  const qty = m[1] ? Number(m[1].replace(',', '.')) : 1
+  const price = Number(m[3].replace(',', '.'))
+  const unit = m[2].startsWith('st') ? 'stk' : m[2]
+  const b = toBase(qty, unit)
+  if (!b || !price) return null
+  return { value: price / b.qty, base: b.base }
+}
+
+export interface DealCheck {
+  price?: number
+  amount: number
+  unit: string
+  /** true = Preis ÷ Menge passt zum gedruckten Grundpreis (±3 %), false = passt nicht, null = kein Grundpreis gedruckt */
+  consistent: boolean | null
+  printed?: { value: number; base: BaseUnit }
+}
+
+/** Rechnet Preis ÷ Packungsgröße gegen den gedruckten Grundpreis. */
+export function checkDeal(d: { priceText: string; amount: number; unit: string; unitPriceText: string }): DealCheck {
+  const price = num(d.priceText)
+  const amount = d.amount > 0 ? d.amount : 1
+  const printed = parseUnitPrice(d.unitPriceText) ?? undefined
+  const res: DealCheck = { price: price && price > 0 && price < 500 ? price : undefined, amount, unit: d.unit, consistent: null, printed }
+  if (!res.price) return { ...res, consistent: printed ? false : null }
+  const ppb = pricePerBase(res.price, amount, d.unit)
+  if (!printed || !ppb || ppb.base !== printed.base) return res
+  return { ...res, consistent: Math.abs(ppb.value - printed.value) / printed.value <= 0.03 }
+}
+
+/**
+ * Bleibt ein Angebot nach dem Prüfdurchgang unstimmig, aber Preis und Grundpreis sind beide lesbar,
+ * wird die Menge aus Preis ÷ Grundpreis abgeleitet (typisch: Abtropfgewicht, "oder"-Größen).
+ */
+export function deriveAmountFromUnitPrice(price: number, printed: { value: number; base: BaseUnit }): { amount: number; unit: string } {
+  const qty = price / printed.value
+  if (printed.base === 'stk') return { amount: Math.max(1, Math.round(qty)), unit: 'stk' }
+  const small = printed.base === 'kg' ? 'g' : 'ml'
+  return qty < 1 ? { amount: Math.round(qty * 1000), unit: small } : { amount: Math.round(qty * 100) / 100, unit: printed.base }
+}

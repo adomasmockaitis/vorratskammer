@@ -10,6 +10,7 @@ import { addMacros } from '../../lib/nutrition'
 import { cachedWeather, getWeather, weatherEnabled, type WeatherNow } from '../../lib/weather'
 import { EMPTY_MACROS } from '../../types'
 import { Button, Card, Page, PageHeader, SectionTitle, Skeleton, toast } from '../../ui/kit'
+import { CheapCookCard } from './CheapCookCard'
 import { ExpiryRadar } from './ExpiryRadar'
 import { MacroBento } from './MacroBento'
 import { MealDetailSheet } from './MealDetailSheet'
@@ -176,6 +177,8 @@ export default function TodayPage() {
         </div>
 
         <ExpiryRadar />
+
+        <CheapCookCard />
       </div>
 
       <SectionTitle>Heute gegessen</SectionTitle>

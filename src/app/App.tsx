@@ -8,6 +8,7 @@ import { ToastHost } from '../ui/kit'
 import { getApiKey } from '../ai/apiKey'
 import { backfillEmbeddings, processQueue } from '../ml/embeddings'
 import { InstallBanner } from './InstallBanner'
+import { DealImportNotice } from './DealImportNotice'
 import Onboarding from '../features/onboarding/Onboarding'
 import TodayPage from '../features/today/TodayPage'
 
@@ -70,6 +71,7 @@ export default function App() {
         </Suspense>
         <BottomNav />
         <InstallBanner />
+        <DealImportNotice />
         {profile.showModelBadge && <ModelBadge />}
         <ToastHost />
       </div>

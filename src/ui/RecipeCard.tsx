@@ -12,11 +12,11 @@ import {
   Wheat,
   Leaf,
   Sparkles,
-  Euro,
   Check,
   ShoppingBasket,
   type LucideIcon,
 } from 'lucide-react'
+import { RecipeCostLine } from '../features/cook/RecipeCostLine'
 import type { Recipe, RecipeCategory } from '../types'
 import { MacroMini, cx } from './kit'
 
@@ -140,17 +140,11 @@ export function RecipeCard({ recipe, matchScore, explore, onClick, index = 0 }: 
             {missing === 0 ? <Check className="size-4" /> : <ShoppingBasket className="size-4" />}
             {missing === 0 ? `${total}/${total} da` : `${missing} fehl${missing === 1 ? 't' : 'en'}`}
           </span>
-          {recipe.pricePerPortion != null && (
-            <span className="flex items-center gap-1">
-              <Euro className="size-3.5 text-ink-3" />
-              <span className="num font-semibold">{recipe.pricePerPortion.toFixed(2).replace('.', ',')}</span>
-              <span className="text-ink-3">/Port.</span>
-            </span>
-          )}
           <span className="text-ink-3">
             {recipe.dishes} {recipe.dishes === 1 ? 'Topf' : 'Töpfe'}
           </span>
         </div>
+        <RecipeCostLine recipe={recipe} className="mt-2" />
         {recipe.macrosPerPortion && <MacroMini m={recipe.macrosPerPortion} className="mt-3" />}
       </div>
     </article>

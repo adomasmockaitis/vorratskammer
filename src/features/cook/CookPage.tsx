@@ -39,6 +39,7 @@ import {
 import { ChainSheet } from './ChainSheet'
 import { ChainView, formatChainTitle } from './ChainView'
 import { ImportSheet } from './ImportSheet'
+import { RecipeCostLine } from './RecipeCostLine'
 import { buildContext, generateAndStore } from './recipeService'
 
 const CRAVING_PLACEHOLDERS = [
@@ -789,6 +790,7 @@ export default function CookPage() {
                         </span>
                       )}
                     </div>
+                    <RecipeCostLine recipe={r} className="mt-1.5 text-[11px]" />
                   </div>
                 </article>
               )

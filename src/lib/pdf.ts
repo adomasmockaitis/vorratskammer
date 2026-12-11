@@ -42,3 +42,31 @@ export async function renderPdfPages(file: Blob, maxPages = 6, scale = 1.5): Pro
   }
   return out
 }
+
+/**
+ * Öffnet ein PDF zum seitenweisen Rendern (Prospekte). Jede Seite wird einzeln als JPEG mit
+ * ~1500 px langer Kante gerendert, damit kleine Grundpreise und Cent-Ziffern lesbar bleiben.
+ */
+export async function openPdfPages(file: Blob, maxEdge = 1500) {
+  const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) })
+  const doc = await task.promise
+  return {
+    numPages: doc.numPages,
+    async render(pageNo: number): Promise<Blob> {
+      const page = await doc.getPage(pageNo)
+      const base = page.getViewport({ scale: 1 })
+      // Doppelseiten (quer) dürfen breiter werden, damit die Schrift gleich groß bleibt
+      const scale = Math.min(3, maxEdge / base.height, (maxEdge * 1.6) / base.width)
+      const vp = page.getViewport({ scale })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(vp.width)
+      canvas.height = Math.round(vp.height)
+      await page.render({ canvas, canvasContext: canvas.getContext('2d')!, viewport: vp }).promise
+      const blob = await new Promise<Blob>((r) => canvas.toBlob((b) => r(b!), 'image/jpeg', 0.85))
+      canvas.width = canvas.height = 0
+      page.cleanup()
+      return blob
+    },
+    destroy: () => task.destroy(),
+  }
+}

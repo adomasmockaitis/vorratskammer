@@ -1,6 +1,6 @@
 import { APPLIANCES, MEASURING_TOOLS } from '../../app/constants'
 import { DEFAULT_PROFILE } from '../../app/useProfile'
-import { generateRecipes, type RawRecipe, type RecipeContext } from '../../ai/tasks'
+import { dealRecipes, generateRecipes, type RawRecipe, type RecipeContext } from '../../ai/tasks'
 import { db } from '../../db/db'
 import { DAY_MS, daysUntil, todayISO } from '../../lib/dates'
 import { compressImage } from '../../lib/image'
@@ -17,8 +17,11 @@ import {
   roundMacros,
 } from '../../lib/nutrition'
 import type { ScaledIngredient } from '../../lib/scaler'
+import type { CostLine } from '../../lib/recipeCost'
+import { guessCategory } from '../../lib/categories'
 import {
   EMPTY_MACROS,
+  type DealGoal,
   type MealSlot,
   type Nutrition100,
   type PantryItem,
@@ -331,3 +334,81 @@ export async function addMissingToShopping(recipe: Recipe, scaled?: ScaledIngred
   await db.shopping.bulkAdd(rows)
   return rows.length
 }
+
+/**
+ * Rezepte aus aktiven Prospekt-Angeboten (optional nur ein Markt) + Vorrat, nach Zielen.
+ * Gespeichert als mode 'angebot' mit Markt und Zielen; die Kosten rechnet lib/recipeCost live.
+ */
+export async function generateDealRecipesAndStore(opts: {
+  store?: string
+  goals: DealGoal[]
+  portions: number
+  signal?: AbortSignal
+}): Promise<{ ids: number[]; model: string }> {
+  const now = Date.now()
+  const all = await db.deals.toArray()
+  const active = all
+    .filter((d) => d.validUntil == null || d.validUntil >= now)
+    .filter((d) => !opts.store || (d.store ?? '').toLowerCase() === opts.store.toLowerCase())
+    .sort((a, b) => (b.dealScore ?? 0) - (a.dealScore ?? 0))
+    .slice(0, 60)
+  if (!active.length) throw new Error(opts.store ? `Keine aktuellen Angebote von ${opts.store}.` : 'Keine aktuellen Angebote. Lade erst einen Prospekt hoch.')
+  const ctx = await buildContext({
+    mode: 'vorrat',
+    energy: opts.goals.includes('schnell') ? 1 : 2,
+    maxMinutes: opts.goals.includes('schnell') ? 25 : 60,
+    maxDishes: 3,
+    portions: opts.portions,
+    cravingChips: [],
+  })
+  const { recipes, model } = await dealRecipes(
+    active.map((d) => ({
+      name: d.name,
+      store: d.store,
+      price: d.price,
+      pack: d.amount && d.unit ? `${d.amount} ${d.unit}` : undefined,
+    })),
+    opts.goals,
+    ctx,
+    opts.store,
+    opts.signal,
+  )
+  const ids = await storeRawRecipes(recipes, {
+    mode: 'angebot',
+    model,
+    extra: () => ({ store: opts.store, goals: opts.goals }),
+  })
+  return { ids, model }
+}
+
+/**
+ * Fehlende Zutaten mit Preis und Markt auf die Einkaufsliste (aus lib/recipeCost).
+ * Angebote bekommen Markt + Angebotspreis, der Rest einen geschätzten Preis. Doppelte Namen werden übersprungen.
+ */
+export async function addCostLinesToShopping(recipeTitle: string, lines: CostLine[]): Promise<number> {
+  const missing = lines.filter((l) => l.source === 'angebot' || l.source === 'schaetzung' || l.source === 'unbekannt')
+  if (!missing.length) return 0
+  const existing = await db.shopping.filter((s) => !s.done).toArray()
+  const now = Date.now()
+  const deals = await db.deals.bulkGet(missing.map((l) => l.dealId ?? -1))
+  const rows = missing
+    .filter((l) => !existing.some((e) => normalizeName(e.name) === normalizeName(l.name)))
+    .map((l) => {
+      const deal = l.dealId != null ? deals.find((d) => d?.id === l.dealId) : undefined
+      return {
+        name: l.name,
+        amount: l.packLabel || (l.grams > 0 ? `${Math.round(l.grams)} g` : undefined),
+        done: false,
+        addedAt: now,
+        recipeTitle,
+        store: l.source === 'angebot' ? l.store : undefined,
+        price: l.shopCost > 0 ? l.shopCost : undefined,
+        priceSource: l.source === 'angebot' ? ('angebot' as const) : l.shopCost > 0 ? ('schaetzung' as const) : undefined,
+        category: deal?.category ?? guessCategory(l.name),
+        dealId: l.dealId,
+      }
+    })
+  if (rows.length) await db.shopping.bulkAdd(rows)
+  return rows.length
+}
+

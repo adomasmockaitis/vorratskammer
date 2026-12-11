@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { ScanLine } from 'lucide-react'
@@ -12,17 +12,32 @@ import { ShoppingTab } from './ShoppingTab'
 
 type Tab = 'vorrat' | 'regal' | 'einkauf' | 'angebote'
 
+const VALID_TABS: Tab[] = ['vorrat', 'regal', 'einkauf', 'angebote']
+
+function parseTab(raw: string | null): Tab {
+  return raw && VALID_TABS.includes(raw as Tab) ? (raw as Tab) : 'vorrat'
+}
+
 export default function PantryPage() {
-  const [params] = useSearchParams()
-  const initialTab = params.get('tab') as Tab | null
-  const [tab, setTab] = useState<Tab>(initialTab && ['vorrat', 'regal', 'einkauf', 'angebote'].includes(initialTab) ? initialTab : 'vorrat')
+  const [params, setParams] = useSearchParams()
+  const paramTab = params.get('tab')
+  const [tab, setTab] = useState<Tab>(() => parseTab(paramTab))
   const [scannerOpen, setScannerOpen] = useState(false)
+
+  useEffect(() => {
+    if (paramTab) setTab(parseTab(paramTab))
+  }, [paramTab])
 
   const openShoppingCount = useLiveQuery(
     async () => (await db.shopping.toArray()).filter((s) => !s.done).length,
     [],
     0,
   )
+
+  function handleTabChange(next: Tab) {
+    setTab(next)
+    setParams({ tab: next }, { replace: true })
+  }
 
   return (
     <Page>
@@ -43,7 +58,7 @@ export default function PantryPage() {
 
       <Segmented
         value={tab}
-        onChange={setTab}
+        onChange={handleTabChange}
         className="[&>button]:px-1 [&>button]:text-[13px]"
         options={[
           { value: 'vorrat', label: 'Vorrat' },

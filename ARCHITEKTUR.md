@@ -120,3 +120,12 @@ und 1,5 s nach jedem neuen Job; bei Ausfall bleiben Jobs in der Queue (max. 8 Ve
 - **Speichern** aller KI-Rezepte über `storeRawRecipes` (`features/cook/recipeService.ts`): Vorratsabgleich, Makros, Preis, Embedding-Queue.
 - **Ketten**: Rezepte mit `mode: 'kette'`, gemeinsamer `chainId`, `chainDay` 1–3, `chainTitle`.
 - **PWA**: Screens per `React.lazy` nachgeladen, `navigator.storage.persist()`, Install-Banner (`app/InstallBanner.tsx`), Manifest-Shortcuts (Kochen, Vorrat, Angebote via `#/vorrat?tab=angebote`), Toast „Offline bereit“.
+
+## Prospekte seitenweise, Rezept-Kosten, Einkaufsliste mit Preisen
+
+- **Prospekt-Import** (`features/pantry/dealService.ts`, `dealImportJob.ts`): Jede Seite wird einzeln gerendert (`lib/pdf.ts → openPdfPages`, ~1500 px) und als Bild an die Kette `prospekt` geschickt (Flash Lite zuerst). Der gedruckte Grundpreis wird mitgelesen und im Code gegengerechnet (`lib/deals.ts → checkDeal`, ±3 %). Unstimmige Angebote einer Seite gehen in einen zweiten Durchgang (Kette `pruefen`, gründlicheres Modell). Bleibt es unstimmig, wird die Menge aus Preis ÷ Grundpreis abgeleitet und das Angebot als „Bitte prüfen“ markiert. Angebote ohne lesbaren Preis (nur App) fallen weg. Ein gedruckter „statt“-Preis ist Vergleichspreis vor der Tabelle.
+  Test mit echtem REWE-Prospekt KW 50 (29 Seiten): 204 von 207 prüfbaren Angeboten passten direkt zum Grundpreis, die 3 übrigen (Abtropfgewicht, „oder“-Größen) wurden erkannt.
+- Der Import läuft als Hintergrund-Job auf Modulebene. `app/DealImportNotice.tsx` zeigt in jedem Tab Fortschritt und am Ende „Prospekt fertig analysiert“ mit Sprung zu den Angeboten.
+- **Rezept-Kosten** (`lib/recipeCost.ts`, Hook `features/cook/useRecipeCost.ts`): Vorrat = 0 € („hätte gekostet“), Regal ignoriert, fehlende Zutaten → günstigstes aktives Angebot (ganze Packungen), sonst Schätzung (eigener Bon-Preis, sonst Mittel aus Supermarkt- und Discounter-Normalpreis). Zwei Sichten: Einkauf (ganze Packungen) und Portion (anteilig). Optional auf einen Markt beschränkt.
+- **Angebots-Rezepte** (`ai/tasks.ts → dealRecipes`, `recipeService.generateDealRecipesAndStore`): Markt + Ziele (Sparen, Protein, Schnell, Vorrat zuerst), gespeichert als `mode: 'angebot'`.
+- **Einkaufsliste**: Einträge tragen Markt, Preis und Kategorie (`addCostLinesToShopping`), Ansicht nach Markt oder Kategorie mit Summen.

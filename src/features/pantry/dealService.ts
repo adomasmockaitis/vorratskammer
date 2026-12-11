@@ -1,9 +1,10 @@
-import { extractDeals, rateDealUnlocks, type RawDeal } from '../../ai/tasks'
+import { extractDealsPage, rateDealUnlocks, verifyDealsPage, type PageDeal } from '../../ai/tasks'
 import { AiExhaustedError, AiKeyError } from '../../ai/aiRouter'
 import { applianceLabel } from '../../app/constants'
 import { db } from '../../db/db'
 import { DAY_MS } from '../../lib/dates'
-import { formatBase, rateDeal, toBase, type DealRating } from '../../lib/deals'
+import { checkDeal, deriveAmountFromUnitPrice, formatBase, rateDeal, toBase, type DealRating } from '../../lib/deals'
+import { compressImage } from '../../lib/image'
 import { normalizeName } from '../../lib/nutrition'
 import type { Deal, Timestamp } from '../../types'
 
@@ -203,80 +204,166 @@ export async function loadKitchenContext(): Promise<KitchenContext> {
 }
 
 interface ExtractedDealEntry {
-  raw: RawDeal
-  store?: string
-  validUntil?: string
+  raw: PageDeal
+  price: number
+  amount: number
+  unit: string
+  verified: boolean
+  uncertain: boolean
+  page: number
 }
 
 export interface DealImportResult {
   savedCount: number
   topCount: number
+  uncertainCount: number
+  failedPages: number
+  totalPages: number
+  store?: string
   dishesByDealId: Record<number, string[]>
 }
 
-/**
- * PDF-Prospekt auslesen: bevorzugt direkt als PDF an Gemini (erkennt Layout, Preise und Produkte
- * zusammen). Zu groß oder abgelehnt → eingebetteter Text, sonst gerenderte Seiten.
- */
-async function extractDealsFromPdf(pdf: File) {
-  if (pdf.size <= 14 * 1024 * 1024) {
-    try {
-      const res = await extractDeals({ pdf })
-      if (res.deals.length > 0) return res
-    } catch (e) {
-      if (e instanceof AiKeyError || e instanceof AiExhaustedError) throw e
-    }
-  }
-  const { extractPdfText, renderPdfPages } = await import('../../lib/pdf')
-  const text = await extractPdfText(pdf)
-  if (text.trim().length > 200) {
-    const res = await extractDeals({ text })
-    if (res.deals.length > 0) return res
-  }
-  return extractDeals({ images: await renderPdfPages(pdf, 12) })
+export interface DealImportProgress {
+  text: string
+  page?: number
+  total?: number
 }
 
-export async function importDealsFromFiles(
-  files: File[],
-  onProgress?: (status: string) => void,
-): Promise<DealImportResult> {
-  const pdfs = files.filter((f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'))
-  const images = files.filter((f) => f.type.startsWith('image/'))
+type PageSource = { label: string; render: () => Promise<Blob> }
 
+async function collectPages(files: File[]): Promise<{ pages: PageSource[]; cleanup: () => void }> {
+  const pages: PageSource[] = []
+  const cleanups: (() => void)[] = []
+  for (const f of files) {
+    const isPdf = f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+    if (isPdf) {
+      const { openPdfPages } = await import('../../lib/pdf')
+      const doc = await openPdfPages(f)
+      cleanups.push(() => void doc.destroy())
+      for (let p = 1; p <= doc.numPages; p++) pages.push({ label: `${f.name} S. ${p}`, render: () => doc.render(p) })
+    } else if (f.type.startsWith('image/')) {
+      // Screenshots: nur verkleinern, wenn sehr groß – kleine Preisziffern sollen lesbar bleiben
+      pages.push({ label: f.name, render: async () => (f.size > 3_000_000 ? compressImage(f, 2000, 0.88) : f) })
+    }
+  }
+  return { pages, cleanup: () => cleanups.forEach((c) => c()) }
+}
+
+const regularOf = (e: ExtractedDealEntry) => {
+  const v = Number((e.raw.regularPriceText ?? '').replace(',', '.').replace(/[^\d.]/g, ''))
+  return v > e.price && v < e.price * 4 ? v : undefined
+}
+
+const mostCommon = (vals: (string | undefined)[]) => {
+  const counts = new Map<string, number>()
+  for (const v of vals) if (v?.trim()) counts.set(v.trim(), (counts.get(v.trim()) ?? 0) + 1)
+  return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
+}
+
+/** Liest eine Seite, prüft jedes Angebot gegen den gedruckten Grundpreis und lässt Unstimmiges nachprüfen. */
+async function readPage(image: Blob, pageNo: number, today: string, onVerify: () => void) {
+  const res = await extractDealsPage(image, today)
+  const checks = res.deals.map((d) => checkDeal(d))
+  const flaggedIdx = res.deals.map((_, i) => i).filter((i) => checks[i].consistent === false && res.deals[i].cookable)
+  const finalDeals = [...res.deals]
+  const finalChecks = [...checks]
+  if (flaggedIdx.length) {
+    onVerify()
+    try {
+      const v = await verifyDealsPage(image, flaggedIdx.map((i) => res.deals[i]))
+      flaggedIdx.forEach((origIdx, k) => {
+        const orig = res.deals[origIdx]
+        const cand = v.deals.length === flaggedIdx.length ? v.deals[k] : v.deals.find((x) => x.product.trim() === orig.product.trim())
+        if (!cand) return
+        const c = checkDeal(cand)
+        // Nur übernehmen, wenn der neue Stand besser (stimmig) oder zumindest lesbar ist
+        if (c.consistent === true || (c.price && !checks[origIdx].price)) {
+          finalDeals[origIdx] = { ...orig, ...cand, cookable: orig.cookable, name: orig.name || cand.name }
+          finalChecks[origIdx] = c
+        }
+      })
+    } catch (e) {
+      if (e instanceof AiKeyError) throw e
+      // Prüfdurchgang fehlgeschlagen → Erstlesung behalten, unstimmige werden unten markiert
+    }
+  }
+  const out: ExtractedDealEntry[] = []
+  finalDeals.forEach((d, i) => {
+    const c = finalChecks[i]
+    if (!c.price) return // kein lesbarer Preis (z. B. nur in der App) → weglassen
+    let amount = c.amount
+    let unit = c.unit
+    let uncertain = false
+    if (c.consistent === false && c.printed) {
+      const derived = deriveAmountFromUnitPrice(c.price, c.printed)
+      amount = derived.amount
+      unit = derived.unit
+      uncertain = true
+    }
+    out.push({ raw: d, price: c.price, amount, unit, verified: c.consistent === true, uncertain, page: pageNo })
+  })
+  return { entries: out, store: res.store, validUntil: res.validUntil }
+}
+
+export async function importDealsFromFiles(files: File[], onProgress?: (p: DealImportProgress) => void): Promise<DealImportResult> {
+  const today = new Date().toISOString().slice(0, 10)
+  const { pages, cleanup } = await collectPages(files)
   const extracted: ExtractedDealEntry[] = []
+  const stores: (string | undefined)[] = []
+  const validUntils: (string | undefined)[] = []
+  let failedPages = 0
+  let failStreak = 0
 
-  for (const pdf of pdfs) {
-    onProgress?.('Schnüffle durch den Prospekt …')
-    const res = await extractDealsFromPdf(pdf)
-    for (const raw of res.deals) {
-      extracted.push({ raw, store: res.store, validUntil: res.validUntil })
+  try {
+    for (const [i, src] of pages.entries()) {
+      const pageNo = i + 1
+      onProgress?.({ text: `Lese Seite ${pageNo} von ${pages.length} …`, page: pageNo, total: pages.length })
+      try {
+        const img = await src.render()
+        const res = await readPage(img, pageNo, today, () =>
+          onProgress?.({ text: `Prüfe Preise auf Seite ${pageNo} von ${pages.length} …`, page: pageNo, total: pages.length }),
+        )
+        extracted.push(...res.entries)
+        stores.push(res.store)
+        validUntils.push(res.validUntil)
+        failStreak = 0
+      } catch (e) {
+        if (e instanceof AiKeyError) throw e
+        failedPages++
+        failStreak++
+        // Alle Modelle gerade ausgelastet: kurz durchatmen, nach 3 Fehlschlägen in Folge abbrechen
+        if (e instanceof AiExhaustedError) {
+          if (failStreak >= 3) {
+            if (!extracted.length) throw e
+            break
+          }
+          await new Promise((r) => setTimeout(r, 15000))
+        }
+      }
     }
+  } finally {
+    cleanup()
   }
 
-  if (images.length > 0) {
-    onProgress?.('Schnüffle durch den Prospekt …')
-    const res = await extractDeals({ images })
-    for (const raw of res.deals) {
-      extracted.push({ raw, store: res.store, validUntil: res.validUntil })
-    }
-  }
+  const store = mostCommon(stores)
+  const validUntil = mostCommon(validUntils)
 
-  const cookable = extracted.filter((e) => e.raw.cookable === true)
+  // Doppelte (gleiches Produkt, gleicher Preis, gleiche Menge – z. B. auf Titel- und Innenseite) zusammenfassen
+  const seen = new Set<string>()
+  const cookable = extracted.filter((e) => {
+    if (!e.raw.cookable) return false
+    const key = `${normalizeName(e.raw.name)}|${e.price}|${e.amount}${e.unit}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
   if (!cookable.length) {
-    return { savedCount: 0, topCount: 0, dishesByDealId: {} }
+    return { savedCount: 0, topCount: 0, uncertainCount: 0, failedPages, totalPages: pages.length, store, dishesByDealId: {} }
   }
 
+  onProgress?.({ text: 'Bewerte die Angebote …' })
   const ratings: DealRating[] = await Promise.all(
-    cookable.map((entry) =>
-      rateDeal({
-        name: entry.raw.name,
-        price: entry.raw.price,
-        amount: entry.raw.amount,
-        unit: entry.raw.unit,
-        cookable: true,
-        unlocks: 0,
-      }),
-    ),
+    cookable.map((entry) => rateDeal({ name: entry.raw.name, price: entry.price, amount: entry.amount, unit: entry.unit, cookable: true, unlocks: 0, regularPrice: regularOf(entry) })),
   )
 
   const top12Indices = cookable
@@ -288,84 +375,95 @@ export async function importDealsFromFiles(
   const dishesByIndex = new Map<number, string[]>()
 
   if (top12Indices.length > 0) {
-    const { pantryNames, shelfNames } = await loadKitchenContext()
-    onProgress?.('Schnüffle durch den Prospekt …')
-    const top12Names = top12Indices.map((idx) => cookable[idx].raw.name)
-    const unlockRes = await rateDealUnlocks(top12Names, pantryNames, shelfNames)
-
-    const matchByKey = new Map<string, { unlocks: number; dishes: string[] }>()
-    for (const item of unlockRes.items) {
-      const lowerKey = item.name.trim().toLowerCase()
-      const normKey = normalizeName(item.name)
-      const val = {
-        unlocks: Math.max(0, Math.round(item.unlocks || 0)),
-        dishes: (item.dishes ?? []).map((s) => s.trim()).filter(Boolean).slice(0, 3),
-      }
-      if (lowerKey && !matchByKey.has(lowerKey)) matchByKey.set(lowerKey, val)
-      if (normKey && !matchByKey.has(normKey)) matchByKey.set(normKey, val)
-    }
-
-    await Promise.all(
-      top12Indices.map(async (idx) => {
-        const entry = cookable[idx]
-        const lowerKey = entry.raw.name.trim().toLowerCase()
-        const normKey = normalizeName(entry.raw.name)
-        const matched = matchByKey.get(lowerKey) ?? matchByKey.get(normKey)
-        const unlocks = matched?.unlocks ?? 0
-        unlocksByIndex.set(idx, unlocks)
-        if (matched?.dishes.length) {
-          dishesByIndex.set(idx, matched.dishes)
+    try {
+      const { pantryNames, shelfNames } = await loadKitchenContext()
+      const unlockRes = await rateDealUnlocks(top12Indices.map((idx) => cookable[idx].raw.name), pantryNames, shelfNames)
+      const matchByKey = new Map<string, { unlocks: number; dishes: string[] }>()
+      for (const item of unlockRes.items) {
+        const val = {
+          unlocks: Math.max(0, Math.round(item.unlocks || 0)),
+          dishes: (item.dishes ?? []).map((s) => s.trim()).filter(Boolean).slice(0, 3),
         }
-        ratings[idx] = await rateDeal({
-          name: entry.raw.name,
-          price: entry.raw.price,
-          amount: entry.raw.amount,
-          unit: entry.raw.unit,
-          cookable: true,
-          unlocks,
-        })
-      }),
-    )
+        for (const k of [item.name.trim().toLowerCase(), normalizeName(item.name)]) if (k && !matchByKey.has(k)) matchByKey.set(k, val)
+      }
+      await Promise.all(
+        top12Indices.map(async (idx) => {
+          const entry = cookable[idx]
+          const matched = matchByKey.get(entry.raw.name.trim().toLowerCase()) ?? matchByKey.get(normalizeName(entry.raw.name))
+          const unlocks = matched?.unlocks ?? 0
+          unlocksByIndex.set(idx, unlocks)
+          if (matched?.dishes.length) dishesByIndex.set(idx, matched.dishes)
+          ratings[idx] = await rateDeal({ name: entry.raw.name, price: entry.price, amount: entry.amount, unit: entry.unit, cookable: true, unlocks, regularPrice: regularOf(entry) })
+        }),
+      )
+    } catch (e) {
+      if (e instanceof AiKeyError) throw e
+      // Bonus "schaltet Gerichte frei" ist optional – Angebote trotzdem speichern
+    }
   }
 
   const now = Date.now()
+  const importId = `imp-${now}`
+  // Neuer Prospekt desselben Markts ersetzt die alten (nicht von Hand korrigierten) Angebote
+  if (store) {
+    const old = await db.deals.filter((d) => (d.store ?? '').toLowerCase() === store.toLowerCase() && !d.edited).primaryKeys()
+    if (old.length) await db.deals.bulkDelete(old)
+  }
+
   const dishesByDealId: Record<number, string[]> = {}
   let topCount = 0
+  let uncertainCount = 0
+  const validTs = parseValidUntil(validUntil, now)
 
   for (let idx = 0; idx < cookable.length; idx++) {
     const entry = cookable[idx]
     const rating = ratings[idx]
-    const unlocks = unlocksByIndex.get(idx) ?? 0
-    if (rating.score >= 8) topCount++
-
+    if (rating.score >= 8 && !entry.uncertain) topCount++
+    if (entry.uncertain) uncertainCount++
     const dealRow: Deal = {
       name: entry.raw.name.trim(),
       brand: entry.raw.brand?.trim() || undefined,
-      store: entry.store?.trim() || undefined,
-      price: entry.raw.price,
-      amount: entry.raw.amount,
-      unit: entry.raw.unit,
+      store: store || undefined,
+      price: entry.price,
+      amount: entry.amount,
+      unit: entry.unit,
       pricePerBase: rating.pricePerBase,
       dealScore: rating.score,
       refNormal: rating.refNormal,
-      unlocks,
+      unlocks: unlocksByIndex.get(idx) ?? 0,
       category: entry.raw.category,
-      validUntil: parseValidUntil(entry.validUntil, now),
+      validUntil: validTs,
       addedAt: now,
+      product: entry.raw.product?.trim() || undefined,
+      unitPriceText: entry.raw.unitPriceText?.trim() || undefined,
+      loyalty: entry.raw.loyalty || undefined,
+      verified: entry.verified || undefined,
+      uncertain: entry.uncertain || undefined,
+      page: entry.page,
+      importId,
     }
-
     const id = await db.deals.add(dealRow)
     const dishes = dishesByIndex.get(idx)
-    if (id != null && dishes?.length) {
-      dishesByDealId[id] = dishes
-    }
+    if (id != null && dishes?.length) dishesByDealId[id] = dishes
   }
 
-  return {
-    savedCount: cookable.length,
-    topCount,
-    dishesByDealId,
-  }
+  return { savedCount: cookable.length, topCount, uncertainCount, failedPages, totalPages: pages.length, store, dishesByDealId }
+}
+
+/** Von Hand korrigiertes Angebot neu bewerten und speichern. */
+export async function updateDeal(id: number, patch: { name?: string; price: number; amount?: number; unit?: string; store?: string }) {
+  const d = await db.deals.get(id)
+  if (!d) return
+  const next = { ...d, ...patch }
+  const rating = await rateDeal({ name: next.name, price: next.price, amount: next.amount, unit: next.unit, cookable: true, unlocks: d.unlocks })
+  await db.deals.update(id, {
+    ...patch,
+    pricePerBase: rating.pricePerBase,
+    dealScore: rating.score,
+    refNormal: rating.refNormal,
+    uncertain: false,
+    edited: true,
+  })
 }
 
 export async function deleteExpiredDeals(now = Date.now()): Promise<number> {
